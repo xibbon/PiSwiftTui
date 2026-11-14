@@ -1,4 +1,5 @@
 import Foundation
+import PiCodexImageGen
 import PiReviewExtension
 import PiSwiftAI
 import PiSwiftAgent
@@ -123,7 +124,7 @@ func buildCLISession(
         agentDir: URL(fileURLWithPath: agentDir, isDirectory: true), mcpUi: mcpUi
     )
     let inlineExtensions = selectStartupInlineExtensions(
-        hostedBuiltins + [PiReview.inlineExtension], disabledPaths: disabledBuiltinPaths,
+        hostedBuiltins + [PiReview.inlineExtension, CodexImageGen.inlineExtension], disabledPaths: disabledBuiltinPaths,
         explicitPaths: explicitBuiltinPaths, noExtensions: parsed.noExtensions == true,
         noMcp: parsed.noMcp == true
     )

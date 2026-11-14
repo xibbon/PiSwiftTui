@@ -49,6 +49,7 @@ let package = Package(
                 .product(name: "PiSwiftAgent", package: "PiSwift"),
                 .product(name: "PiSwiftCodingAgent", package: "PiSwift"),
                 .product(name: "PiReviewExtension", package: "PiSwift"),
+                .product(name: "PiCodexImageGen", package: "PiSwift"),
                 "PiSwiftCodingAgentTui",
                 .product(name: "MiniTui", package: "MiniTui"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
