@@ -124,7 +124,7 @@ func buildCLISession(
         agentDir: URL(fileURLWithPath: agentDir, isDirectory: true), mcpUi: mcpUi
     )
     let inlineExtensions = selectStartupInlineExtensions(
-        hostedBuiltins + [PiReview.inlineExtension, CodexImageGen.inlineExtension], disabledPaths: disabledBuiltinPaths,
+        hostedBuiltins + [PiReview.inlineExtension, CodexImageGen.inlineExtension(agentDir: agentDir)], disabledPaths: disabledBuiltinPaths,
         explicitPaths: explicitBuiltinPaths, noExtensions: parsed.noExtensions == true,
         noMcp: parsed.noMcp == true
     )
