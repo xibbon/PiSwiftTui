@@ -45,12 +45,24 @@ private func portSession() -> AgentSession {
     return AgentSession(config: AgentSessionConfig(agent: agent, sessionManager: .inMemory("/tmp"), settingsManager: settings, resourceLoader: PortResourceLoader(), modelRegistry: ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)))
 }
 
-private func diagnosticMessage(count: Int = 1) -> AssistantMessage {
+private func diagnosticMessage(count: Int = 1, timestamp: Int64 = 1) -> AssistantMessage {
     let drops = (0..<count).map { index in
         ["type": "thinking_dropped", "reason": "prefix_binding_mismatch", "path": "messages.2.content.\(index)"]
     }
-    return AssistantMessage(content: [.text(TextContent(text: "survived"))], api: .anthropicMessages, provider: "anthropic", model: "test", usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0), stopReason: .stop,
+    return AssistantMessage(content: [.text(TextContent(text: "survived"))], api: .anthropicMessages, provider: "anthropic", model: "test", usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0), stopReason: .stop, timestamp: timestamp,
                      diagnostics: [AssistantMessageDiagnostic(type: "anthropic_input_transformations", details: ["transformations": AnyCodable(drops)])])
+}
+
+private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: Int64) -> AssistantMessage {
+    let removals = (0..<count).map { index in
+        ["type": "reasoning", "id": "rs_\(index)", "action": "removed", "reason": reasons[min(index, reasons.count - 1)]]
+    }
+    return AssistantMessage(content: [.text(TextContent(text: "survived"))], api: .openAIResponses,
+        provider: "openai", model: "gpt-6.2-sol",
+        usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0),
+        stopReason: .stop, timestamp: timestamp,
+        diagnostics: [AssistantMessageDiagnostic(type: "openai_input_transformations",
+            details: ["transformations": AnyCodable(removals)])])
 }
 
 @MainActor
@@ -114,7 +126,8 @@ private func diagnosticMessage(count: Int = 1) -> AssistantMessage {
         #expect(mode.chatContainer.render(width: 120).joined().contains("pending output"))
     }
 
-    @Test func diagnosticsRespectSettingAndSurviveRebuild() {
+    @Test("shows Anthropic thinking drops when cache miss notices are enabled")
+    func diagnosticsRespectSettingAndSurviveRebuild() {
         let session = portSession(); defer { session.dispose() }
         let tui = TUI(terminal: PortTerminal())
         let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
@@ -125,7 +138,7 @@ private func diagnosticMessage(count: Int = 1) -> AssistantMessage {
         #expect(mode.chatContainer.children.isEmpty)
         session.settingsManager.setShowCacheMissNotices(true)
         mode.maybeShowAssistantDiagnostics(message)
-        let expected = "Anthropic dropped 1 thinking block (details in session)"
+        let expected = "Anthropic dropped 1 thinking block: prefix_binding_mismatch (details in session)"
         #expect(mode.chatContainer.render(width: 160).joined().contains(expected))
         _ = session.sessionManager.appendMessage(.assistant(message))
         mode.renderInitialMessages()
@@ -164,20 +177,56 @@ private func diagnosticMessage(count: Int = 1) -> AssistantMessage {
         #expect(entries[1].id == keep)
     }
 
-    @Test func thinkingDropNoticeSuppressesCumulativeRepeat() {
+    @Test("does not repeat unchanged Anthropic thinking drops")
+    func thinkingDropNoticeSuppressesCumulativeRepeat() {
         let session = portSession(); defer { session.dispose() }
         session.settingsManager.setShowCacheMissNotices(true)
         let mode = InteractiveMode(session: session, version: "test")
         let first = diagnosticMessage()
-        mode.maybeShowAssistantDiagnostics(first)
         _ = session.sessionManager.appendMessage(.assistant(first))
         mode.maybeShowAssistantDiagnostics(first)
-        let increased = diagnosticMessage(count: 2)
+        let repeated = diagnosticMessage(timestamp: 2)
+        _ = session.sessionManager.appendMessage(.assistant(repeated))
+        mode.maybeShowAssistantDiagnostics(repeated)
+        let increased = diagnosticMessage(count: 2, timestamp: 3)
+        _ = session.sessionManager.appendMessage(.assistant(increased))
         mode.maybeShowAssistantDiagnostics(increased)
         let output = mode.chatContainer.render(width: 160).joined(separator: "\n")
         #expect(output.components(separatedBy: "Anthropic dropped").count == 3)
         #expect(output.contains("Anthropic dropped 2 thinking blocks"))
-        #expect(!output.contains("prefix_binding_mismatch"))
+        #expect(output.contains("prefix_binding_mismatch"))
+    }
+
+    @Test("shows OpenAI reasoning removals with their reasons")
+    func openAIReasoningReasons() {
+        let session = portSession(); defer { session.dispose() }
+        session.settingsManager.setShowCacheMissNotices(true)
+        let mode = InteractiveMode(session: session, version: "test")
+        _ = session.sessionManager.appendMessage(.assistant(diagnosticMessage(count: 3)))
+        let current = openAIReasoningMessage(count: 2,
+            reasons: ["prefix_mismatch", "organization_mismatch"], timestamp: 2)
+        _ = session.sessionManager.appendMessage(.assistant(current))
+        mode.maybeShowAssistantDiagnostics(current)
+        #expect(mode.chatContainer.render(width: 160).joined().contains(
+            "OpenAI dropped 2 reasoning items: prefix_mismatch, organization_mismatch (details in session)"))
+    }
+
+    @Test("shows OpenAI reasoning removals only when new items are removed")
+    func openAIReasoningCumulativeCounts() {
+        let session = portSession(); defer { session.dispose() }
+        session.settingsManager.setShowCacheMissNotices(true)
+        let mode = InteractiveMode(session: session, version: "test")
+        let previous = openAIReasoningMessage(count: 2, reasons: ["prefix_mismatch"], timestamp: 1)
+        _ = session.sessionManager.appendMessage(.assistant(previous))
+        let repeated = openAIReasoningMessage(count: 2, reasons: ["prefix_mismatch"], timestamp: 2)
+        _ = session.sessionManager.appendMessage(.assistant(repeated))
+        mode.maybeShowAssistantDiagnostics(repeated)
+        #expect(mode.chatContainer.children.isEmpty)
+        let increased = openAIReasoningMessage(count: 3, reasons: ["prefix_mismatch"], timestamp: 3)
+        _ = session.sessionManager.appendMessage(.assistant(increased))
+        mode.maybeShowAssistantDiagnostics(increased)
+        #expect(mode.chatContainer.render(width: 160).joined().contains(
+            "OpenAI dropped 3 reasoning items: prefix_mismatch (details in session)"))
     }
 
     @Test func boundaryCompactionReplaysInOrderAndSuppressesDuplicateEntryEvent() throws {

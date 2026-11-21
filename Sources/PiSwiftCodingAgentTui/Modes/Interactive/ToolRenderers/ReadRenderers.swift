@@ -55,7 +55,13 @@ public func createReadRenderers() -> ToolRenderers {
         }
         return toolText(output, context: context)
     }, renderResult: { result, options, theme, context in
-        guard options.expanded || context.isError else { return toolText("", context: context) }
+        let imageWarning: String
+        if let model = toolDetails(result)["imageUnsupportedByModel"] as? String, !model.isEmpty {
+            imageWarning = "\n" + theme.fg(.warning, "[\(model) does not support images; it saw a placeholder instead]")
+        } else {
+            imageWarning = ""
+        }
+        guard options.expanded || context.isError else { return toolText(imageWarning, context: context) }
         let rawPath = str(toolPathArgument(context.args))
         let lang = !context.isError ? rawPath.flatMap { $0.isEmpty ? nil : getLanguageFromPath($0) } : nil
         let output = getTextOutput(result, showImages: context.showImages)
@@ -77,6 +83,6 @@ public func createReadRenderers() -> ToolRenderers {
             }
             text += "\n" + theme.fg(.warning, warning)
         }
-        return toolText(text, context: context)
+        return toolText(text + imageWarning, context: context)
     })
 }

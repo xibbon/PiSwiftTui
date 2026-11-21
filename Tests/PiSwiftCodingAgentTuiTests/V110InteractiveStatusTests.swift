@@ -28,22 +28,28 @@ private final class V110StatusTerminal: Terminal {
 @MainActor
 private struct V110StatusHost {
     let session: AgentSession
+    let runtime: AgentSessionRuntime
     let terminal: V110StatusTerminal
     let tui: TUI
     let mode: InteractiveMode
+    let priorTheme: String
     init(forced: Bool = true, session suppliedSession: AgentSession? = nil) {
+        priorTheme = theme.name
         initTheme("dark")
         session = suppliedSession ?? t3aSession()
+        runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            t3aSession(manager: args.sessionManager)
+        }, initialSession: session)
         terminal = V110StatusTerminal()
         terminal.supportsTerminalQueries = forced
         tui = TUI(terminal: terminal)
         tui.programStatusEnvironment = { forced ? "1" : nil }
         let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
-        mode = InteractiveMode(session: session, tui: tui, editor: editor)
+        mode = InteractiveMode(session: session, tui: tui, editor: editor, runtime: runtime)
         tui.start()
         mode.programStatus.report()
     }
-    func close() { tui.stop(); session.dispose() }
+    func close() { tui.stop(); runtime.dispose(); initTheme(priorTheme) }
     var reports: [ProgramStatus] {
         terminal.writes.components(separatedBy: "\u{1B}]7501;").dropFirst().compactMap { fragment in
             let payload = fragment.components(separatedBy: "\u{1B}\\")[0].components(separatedBy: "\u{7}")[0]
@@ -71,11 +77,21 @@ private struct V110StatusHost {
         #expect(host.reports.last?.state == .done)
         #expect(host.reports.last?.message == "Changed")
     }
-    @Test func newSessionReturnsToIdle() {
+    @Test(.timeLimit(.minutes(1))) func newSessionReturnsToIdle() async throws {
         let host = V110StatusHost(); defer { host.close() }
         host.mode.handleSessionEvent(.agent(.agentStart))
         host.mode.handleSessionEvent(.agentSettled(aborted: false))
+        // C2 report §6–7: wait for the replacement AgentSession.
+        let (rebindings, continuation) = AsyncStream<AgentSession>.makeStream()
+        host.runtime.setRebindSession { [weak mode = host.mode] next in
+            await mode?.rebindSession(next)
+            continuation.yield(next)
+        }
         host.mode.handleNewSessionCommand()
+        var iterator = rebindings.makeAsyncIterator()
+        let next = try #require(await iterator.next())
+        #expect(host.runtime.session === next)
+        #expect(next !== host.session)
         #expect(host.reports.last?.state == .idle)
     }
     @Test func resumeSessionReturnsToIdle() async throws {
@@ -90,7 +106,8 @@ private struct V110StatusHost {
         host.mode.handleSessionEvent(.agentSettled(aborted: false))
         await host.mode.handleResumeSession(path)
         #expect(host.reports.last?.state == .idle)
-        #expect(host.session.sessionManager.getSessionFile() == path)
+        // C2 report §6–7: resume publishes a replacement AgentSession.
+        #expect(host.runtime.session?.sessionManager.getSessionFile() == path)
     }
     @Test func apiKeyLoginReportsAuthAndClearsAfterCancel() async throws {
         let host = V110StatusHost(); defer { host.close() }

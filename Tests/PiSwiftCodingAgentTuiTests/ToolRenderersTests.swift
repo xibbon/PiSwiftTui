@@ -81,6 +81,23 @@ import Testing
         #expect(rendered.render(width: 120).joined().contains(theme.fg(.toolOutput, error)))
     }
 
+    @Test("shows a model image warning in collapsed, expanded, and replayed read results")
+    func readImageUnsupportedWarning() throws {
+        let details: [String: Any] = ["imageUnsupportedByModel": "text-only-model"]
+        let warning = "[text-only-model does not support images; it saw a placeholder instead]"
+        let collapsed = try result("read", "Read image file [image/png]", details: details)
+        #expect(toolTestText(collapsed).contains(warning))
+        #expect(!toolTestText(collapsed).contains("Read image file"))
+        let expanded = try result("read", "Read image file [image/png]", details: details,
+            context: context(expanded: true))
+        #expect(toolTestText(expanded).contains("Read image file"))
+        #expect(toolTestText(expanded).contains(warning))
+        let replayed = try result("read", "Read image file [image/png]", details: details)
+        #expect(toolTestText(replayed).contains(warning))
+        let ordinary = try result("read", "Read image file [image/png]")
+        #expect(!toolTestText(ordinary).contains(warning))
+    }
+
     @Test func readTrimsTrailingEmptyLines() throws {
         let rendered = toolTestText(try result("read", "one\ntwo\n\n", context: context(expanded: true)))
         #expect(rendered == "\none\ntwo")

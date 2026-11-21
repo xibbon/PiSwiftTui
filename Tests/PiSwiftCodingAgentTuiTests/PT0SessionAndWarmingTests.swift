@@ -33,39 +33,52 @@ struct PT0SessionAndWarmingTests {
         return (cleaned, unregister)
     }
 
-    @Test func newCommandCleansOutgoingSession() async throws {
+    @Test(.timeLimit(.minutes(1))) func newCommandCleansOutgoingSession() async throws {
         let session = t3aSession()
-        defer { session.dispose() }
+        let runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            t3aSession(manager: args.sessionManager)
+        }, initialSession: session)
+        defer { runtime.dispose() }
         let oldID = session.sessionId
         let (cleaned, unregister) = cleanupRecorder(oldID)
         defer { unregister() }
-        let mode = InteractiveMode(session: session, version: "PT0")
-        mode.handleNewSessionCommand()
-        let deadline = ContinuousClock.now + .seconds(2)
-        while session.sessionId == oldID && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
+        let mode = InteractiveMode(session: session, version: "PT0", runtime: runtime)
+        // C2 report §6–7: the runtime publishes a replacement AgentSession.
+        let (rebindings, continuation) = AsyncStream<AgentSession>.makeStream()
+        runtime.setRebindSession { [weak mode] next in
+            await mode?.rebindSession(next)
+            continuation.yield(next)
         }
-        #expect(session.sessionId != oldID)
+        mode.handleNewSessionCommand()
+        var iterator = rebindings.makeAsyncIterator()
+        let next = try #require(await iterator.next())
+        #expect(next.sessionId != oldID)
+        #expect(runtime.session === next)
         #expect(cleaned.withLock { $0 } == [oldID])
-        #expect(session.agent.sessionId == session.sessionId)
+        #expect(next.agent.sessionId == next.sessionId)
     }
 
-    @Test func hookNewSessionCleansOutgoingSession() async {
+    @Test func hookNewSessionCleansOutgoingSession() async throws {
         let session = t3aSession()
-        defer { session.dispose() }
+        let runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            t3aSession(manager: args.sessionManager)
+        }, initialSession: session)
+        defer { runtime.dispose() }
         let oldID = session.sessionId
         let (cleaned, unregister) = cleanupRecorder(oldID)
         defer { unregister() }
-        let mode = InteractiveMode(session: session, version: "PT0")
+        let mode = InteractiveMode(session: session, version: "PT0", runtime: runtime)
         let setupIDs = LockedState<[String]>([])
         let result = await mode.handleHookNewSession(HookNewSessionOptions(setup: { manager in
             setupIDs.withLock { $0.append(manager.getSessionId()) }
         }))
+        // C2 report §6–7: /new installs a new session, rather than changing the old one.
+        let next = try #require(runtime.session)
         #expect(!result.cancelled)
-        #expect(session.sessionId != oldID)
+        #expect(next.sessionId != oldID)
         #expect(cleaned.withLock { $0 } == [oldID])
-        #expect(session.agent.sessionId == session.sessionId)
-        #expect(setupIDs.withLock { $0 } == [session.sessionId])
+        #expect(next.agent.sessionId == next.sessionId)
+        #expect(setupIDs.withLock { $0 } == [next.sessionId])
     }
 
     @Test func cancelledHookNewSessionKeepsCurrentSession() async {
@@ -75,11 +88,14 @@ struct PT0SessionAndWarmingTests {
             handlers: ["session_before_switch": [{ _, _ in SessionBeforeSwitchResult(cancel: true) }]],
             isExtension: true)], "/tmp", manager, registry)
         let session = t3aSession(manager: manager, registry: registry, runner: runner)
-        defer { session.dispose() }
+        let runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            t3aSession(manager: args.sessionManager)
+        }, initialSession: session)
+        defer { runtime.dispose() }
         let oldID = session.sessionId
         let (cleaned, unregister) = cleanupRecorder(oldID)
         defer { unregister() }
-        let mode = InteractiveMode(session: session, version: "PT0")
+        let mode = InteractiveMode(session: session, version: "PT0", runtime: runtime)
         let result = await mode.handleHookNewSession(nil)
         #expect(result.cancelled)
         #expect(session.sessionId == oldID)

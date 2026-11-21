@@ -70,8 +70,7 @@ public final class TuiToolHtmlRenderer: ToolHtmlRenderer {
 
     private func trimResultLines(_ lines: [String]) -> [String] {
         func blank(_ line: String) -> Bool {
-            line.replacingOccurrences(of: "\u{1b}\\[[0-9;]*m", with: "", options: .regularExpression)
-                .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            PiSwiftCodingAgent.stripAnsiEscapes(line).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         var start = 0
         var end = lines.count

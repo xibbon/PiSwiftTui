@@ -36,6 +36,9 @@ public extension MiniTui.TerminalColorScheme {
 }
 
 public func highlightCode(_ code: String, lang: String? = nil) -> [String] {
+    guard let lang, SyntaxHighlighter.supportsLanguage(lang) else {
+        return code.components(separatedBy: "\n").map { theme.fg(.mdCodeBlock, $0) }
+    }
     let adapter = ThemeSyntaxAdapter(theme: theme)
     return SyntaxHighlighter.highlight(code: code, lang: lang, theme: adapter)
 }
@@ -43,7 +46,7 @@ public func highlightCode(_ code: String, lang: String? = nil) -> [String] {
 private struct ThemeSyntaxAdapter: SyntaxTheme {
     let theme: Theme
 
-    func plain(_ text: String) -> String { theme.fg(.mdCodeBlock, text) }
+    func plain(_ text: String) -> String { theme.fg(.text, text) }
     func keyword(_ text: String) -> String { theme.fg(.syntaxKeyword, text) }
     func builtIn(_ text: String) -> String { theme.fg(.syntaxType, text) }
     func literal(_ text: String) -> String { theme.fg(.syntaxNumber, text) }

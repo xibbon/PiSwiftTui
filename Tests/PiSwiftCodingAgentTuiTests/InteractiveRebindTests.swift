@@ -387,7 +387,8 @@ struct InteractiveRebindTests {
         }
     }
 
-    @Test func mountedReplacementUsesNewStreamToolsReloadAndSessionState() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func mountedReplacementUsesNewStreamToolsReloadAndSessionState() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pi-tui-sweep-\(UUID())")
         let firstFolder = root.appendingPathComponent("first")
         let nextFolder = root.appendingPathComponent("next")
@@ -404,7 +405,10 @@ struct InteractiveRebindTests {
         let initial = makeSweepSession(manager: initialManager, streamCalls: LockedState(0))
         let streamCalls = LockedState(0)
         let next = makeSweepSession(manager: targetManager, streamCalls: streamCalls)
-        let runtime = AgentSessionRuntime(agentDir: root.path, factory: { _ in next }, initialSession: initial)
+        let runtime = AgentSessionRuntime(agentDir: root.path, factory: { args in
+            // C2 report §6–7: resume, fork, and new use distinct session objects.
+            args.sessionStartEvent.reason == .resume ? next : t3aSession(manager: args.sessionManager)
+        }, initialSession: initial)
         defer { runtime.dispose() }
         let previousTheme = theme.name
         initTheme("dark")
@@ -463,31 +467,35 @@ struct InteractiveRebindTests {
         tree.handleInput("\u{001B}")
         #expect(tui.getFocusedComponent() === editor)
         let beforeForkID = next.sessionManager.getSessionId()
+        let (rebindings, continuation) = AsyncStream<AgentSession>.makeStream()
+        runtime.setRebindSession { [weak mode] replacement in
+            await mode?.rebindSession(replacement)
+            continuation.yield(replacement)
+        }
+        var replacements = rebindings.makeAsyncIterator()
         await mode.handleEditorSubmit("/fork")
         let forkSelector = try #require(tui.getFocusedComponent())
         #expect(forkSelector !== editor)
         forkSelector.handleInput("\r")
-        for _ in 0..<200 where next.sessionManager.getSessionId() == beforeForkID {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(next.sessionManager.getSessionId() != beforeForkID)
-        #expect(next.sessionManager.getCwd() == nextFolder.path)
-        let oldID = next.sessionManager.getSessionId()
+        let forked = try #require(await replacements.next())
+        #expect(runtime.session === forked)
+        #expect(forked.sessionManager.getSessionId() != beforeForkID)
+        #expect(forked.sessionManager.getCwd() == nextFolder.path)
+        let oldID = forked.sessionManager.getSessionId()
         mode.handleNewSessionCommand()
-        for _ in 0..<200 where next.sessionManager.getSessionId() == oldID {
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        #expect(next.sessionManager.getSessionId() != oldID)
-        #expect(next.sessionManager.getCwd() == nextFolder.path)
-        try await next.setModel(t3aModel("changed"))
-        #expect(next.agent.state.model.id == "changed")
+        let fresh = try #require(await replacements.next())
+        #expect(runtime.session === fresh)
+        #expect(fresh.sessionManager.getSessionId() != oldID)
+        #expect(fresh.sessionManager.getCwd() == nextFolder.path)
+        try await fresh.setModel(t3aModel("changed"))
+        #expect(fresh.agent.state.model.id == "changed")
 
-        next.sessionManager.appendMessage(.user(UserMessage(content: .text("before write failure"))))
-        let currentPath = try #require(next.sessionManager.getSessionFile())
+        fresh.sessionManager.appendMessage(.user(UserMessage(content: .text("before write failure"))))
+        let currentPath = try #require(fresh.sessionManager.getSessionFile())
         try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: currentPath)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: currentPath) }
-        next.sessionManager.appendMessage(.user(UserMessage(content: .text("write failure"))))
-        #expect(next.sessionManager.getLastWriteError() != nil)
+        fresh.sessionManager.appendMessage(.user(UserMessage(content: .text("write failure"))))
+        #expect(fresh.sessionManager.getLastWriteError() != nil)
         mode.handleSessionEvent(.agentSettled(aborted: false))
         #expect(mode.chatContainer.render(width: 120).joined().contains("Session file could not be written"))
     }
@@ -566,7 +574,7 @@ struct InteractiveRebindTests {
             replacementBindings: { _ in bindings })
         tui.start()
         defer { tui.stop() }
-        await mode.initializeHooksAndCustomTools(emitStartEvent: false)
+        await mode.initializeHooksAndCustomTools()
         let oldUI = oldRunner.getUIContext()
         let overlay = Task { await oldUI.custom({ _, _, _, _ in await MainActor.run { Text("OLD OVERLAY") } },
             options: HookCustomOptions(overlay: true)) }
@@ -629,7 +637,7 @@ struct InteractiveRebindTests {
             }, exitProcess: { _ in })
         tui.start()
         defer { tui.stop() }
-        await mode.initializeHooksAndCustomTools(emitStartEvent: false)
+        await mode.initializeHooksAndCustomTools()
         runner.setShutdownHandler { [weak mode] in
             Task { @MainActor [weak mode] in mode?.requestShutdownFromHook() }
         }
@@ -683,7 +691,7 @@ struct InteractiveRebindTests {
             }, exitProcess: { _ in })
         tui.start()
         defer { tui.stop() }
-        await mode.initializeHooksAndCustomTools(emitStartEvent: false)
+        await mode.initializeHooksAndCustomTools()
         runner.setShutdownHandler { [weak mode] in
             Task { @MainActor [weak mode] in mode?.requestShutdownFromHook() }
         }

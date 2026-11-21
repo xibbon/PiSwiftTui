@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import PiCodexImageGen
 import PiReviewExtension
@@ -12,6 +13,50 @@ struct CLISessionBundle: Sendable {
     let mcpUi: InteractiveMcpUi?
     let resourceLoader: DefaultResourceLoader
     let diagnostics: [ResourceDiagnostic]
+}
+
+/// Routes package progress without writing over an active interactive terminal.
+final class PackageProgressHost: Sendable {
+    private struct State: Sendable {
+        var announceStartup: Bool
+        var chatHandler: (@Sendable (ProgressEvent) -> Void)?
+    }
+
+    private let state: LockedState<State>
+    private let writeStartup: @Sendable (String) -> Void
+
+    init(announceStartup: Bool, writeStartup: @escaping @Sendable (String) -> Void = { message in
+        let line = isatty(STDERR_FILENO) == 1 ? "\u{1b}[2m\(message)\u{1b}[0m\n" : "\(message)\n"
+        FileHandle.standardError.write(Data(line.utf8))
+    }) {
+        state = LockedState(State(announceStartup: announceStartup, chatHandler: nil))
+        self.writeStartup = writeStartup
+    }
+
+    var onPackageProgress: ProgressCallback {
+        { [self] event in report(event) }
+    }
+
+    func stopStartupAnnouncements() {
+        state.withLock { $0.announceStartup = false }
+    }
+
+    func setChatHandler(_ handler: (@Sendable (ProgressEvent) -> Void)?) {
+        state.withLock { $0.chatHandler = handler }
+    }
+
+    private func report(_ event: ProgressEvent) {
+        let route = state.withLock { state in
+            (state.announceStartup, state.chatHandler)
+        }
+        if route.0 {
+            if event.type == "start", let message = event.message {
+                writeStartup(message)
+            }
+        } else {
+            route.1?(event)
+        }
+    }
 }
 
 /// Build the first CLI session and every runtime replacement by the same path.
@@ -34,19 +79,24 @@ func buildCLISession(
     shouldPrintMessages: Bool,
     isInteractive: Bool,
     resolvedOffline: Bool,
-    isReplacement: Bool
+    isReplacement: Bool,
+    packageProgress: PackageProgressHost? = nil,
+    constructionDiagnostics: [ResourceDiagnostic] = []
 ) async throws -> CLISessionBundle {
-    var runtimeDiagnostics: [ResourceDiagnostic] = []
+    var runtimeDiagnostics = constructionDiagnostics
     var initialThinking = requestedThinking
     var skillsSettings = settingsManager.getSkillsSettings()
     if parsed.noSkills == true {
         skillsSettings.enabled = false
     }
 
+    let progressHost = packageProgress ?? PackageProgressHost(announceStartup: false)
     let resourceLoader = DefaultResourceLoader(DefaultResourceLoaderOptions(
         cwd: cwd,
         agentDir: agentDir,
         settingsManager: settingsManager,
+        packageCommandOutput: isInteractive ? .capture : .inherit,
+        onPackageProgress: isInteractive ? progressHost.onPackageProgress : nil,
         additionalExtensionPaths: extensions,
         additionalSkillPaths: parsed.skills ?? [],
         additionalThemePaths: parsed.themes ?? [],
@@ -374,7 +424,8 @@ func buildCLISession(
                 .filter { !disableCustomTools && !excludedTools.matches($0.name) }
             return hookRunner.map { wrapToolsWithHooks(wrapped, $0) } ?? wrapped
         },
-        clientIdentityProvider: { clientIdentityPolicy.resolve(modelRegistry) }
+        clientIdentityProvider: { clientIdentityPolicy.resolve(modelRegistry) },
+        diagnostics: runtimeDiagnostics
     ))
 
     sessionBox.withLock { $0 = createdSession }

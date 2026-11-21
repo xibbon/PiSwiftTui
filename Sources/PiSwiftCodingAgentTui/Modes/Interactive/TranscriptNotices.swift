@@ -14,11 +14,6 @@ func summaryCostNotice(usage: Usage, branch: Bool = false) -> String {
     return "\(branch ? "Branch summary" : "Compaction"): \(count) tokens billed\(cost)"
 }
 
-func thinkingDropNoticeText(_ notice: ThinkingDropNotice) -> String {
-    let noun = notice.count == 1 ? "thinking block" : "thinking blocks"
-    return "Anthropic dropped \(notice.count) \(noun) (details in session)"
-}
-
 func interactiveContextEntries(_ sessionManager: SessionManager) -> [SessionEntry] {
     sessionManager.buildContextEntries()
 }

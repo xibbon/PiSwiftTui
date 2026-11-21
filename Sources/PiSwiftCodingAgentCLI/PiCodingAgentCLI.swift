@@ -94,6 +94,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         let stdoutIsTTY = isatty(STDOUT_FILENO) == 1
         let appMode = resolveAppMode(parsed, stdinIsTTY: stdinIsTTY, stdoutIsTTY: stdoutIsTTY)
         let isInteractive = appMode == .interactive
+        let packageProgress = PackageProgressHost(announceStartup: isInteractive)
 
         let agentDir = getAgentDir()
         let startupSettingsManager = SettingsManager.create(cwd, agentDir, projectTrusted: false)
@@ -247,12 +248,18 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         time("createSessionManager")
 
         var scopedModels: [ScopedModel] = []
+        var initialScopeDiagnostics: [ResourceDiagnostic] = []
         let modelPatterns = parsed.models ?? settingsManager.getEnabledModels()
         if let patterns = modelPatterns, !patterns.isEmpty {
             let scope = await resolveModelScopeWithDiagnostics(patterns, modelRegistry)
             scopedModels = scope.scopedModels
-            for warning in modelScopeWarningLines(scope.diagnostics) {
-                fputs(warning + "\n", stderr)
+            initialScopeDiagnostics = scope.diagnostics.map {
+                ResourceDiagnostic(type: $0.type.rawValue, message: $0.message)
+            }
+            if !isInteractive {
+                for warning in modelScopeWarningLines(scope.diagnostics) {
+                    fputs(warning + "\n", stderr)
+                }
             }
             time("resolveModelScope")
         }
@@ -352,7 +359,10 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             clientIdentityPolicy: clientIdentityPolicy, eventBus: eventBus,
             scopedModels: scopedModels, initialModel: initialModel, initialThinking: initialThinking,
             sessionContext: sessionContext, shouldPrintMessages: shouldPrintMessages,
-            isInteractive: isInteractive, resolvedOffline: resolvedOffline, isReplacement: false
+            isInteractive: isInteractive, resolvedOffline: resolvedOffline, isReplacement: false,
+            packageProgress: packageProgress,
+            constructionDiagnostics: initialScopeDiagnostics
+                + (isInteractive ? initialSelection.fallbackDiagnostic.map { [$0] } ?? [] : [])
         )
         let resourceLoader = startupBundle!.resourceLoader
         let customToolsResult = startupBundle!.customToolsResult
@@ -389,10 +399,14 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                 settings.applyOverrides(overrides)
             }
             var replacementScopedModels: [ScopedModel] = []
+            var replacementScopeDiagnostics: [ResourceDiagnostic] = []
             let patterns = replacementArgs.models ?? settings.getEnabledModels()
             if let patterns, !patterns.isEmpty {
                 let scope = await resolveModelScopeWithDiagnostics(patterns, registry)
                 replacementScopedModels = scope.scopedModels
+                replacementScopeDiagnostics = scope.diagnostics.map {
+                    ResourceDiagnostic(type: $0.type.rawValue, message: $0.message)
+                }
             }
             let defaultThinking = ThinkingLevel(rawValue: settings.getDefaultThinkingLevel()
                 ?? DEFAULT_THINKING_LEVEL.rawValue) ?? DEFAULT_THINKING_LEVEL
@@ -416,7 +430,10 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                 clientIdentityPolicy: identityPolicy, eventBus: eventBus,
                 scopedModels: replacementScopedModels, initialModel: selection.model,
                 initialThinking: thinking, sessionContext: context, shouldPrintMessages: false,
-                isInteractive: isInteractive, resolvedOffline: resolvedOffline, isReplacement: true
+                isInteractive: isInteractive, resolvedOffline: resolvedOffline, isReplacement: true,
+                packageProgress: packageProgress,
+                constructionDiagnostics: replacementScopeDiagnostics
+                    + (isInteractive ? selection.fallbackDiagnostic.map { [$0] } ?? [] : [])
             )
             bundleBox.withLock { $0 = bundle }
             return bundle.session
@@ -447,6 +464,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         }
 
         if isInteractive {
+            packageProgress.stopStartupAnnouncements()
             let changelogMarkdown = getChangelogForDisplay(parsed, settingsManager)
 
             if !migratedProviders.isEmpty {
@@ -494,6 +512,9 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                         Darwin.exit(status)
                     }
                 )
+            }
+            packageProgress.setChatHandler { [weak interactiveMode] event in
+                Task { @MainActor in interactiveMode?.showPackageProgress(event) }
             }
             replacementTrustSelector.withLock { selector in
                 selector = { [weak interactiveMode] targetCwd, targetSettings in
@@ -961,13 +982,14 @@ func resolveStartupCliModel(_ parsed: Args, _ registry: ModelRegistry) async -> 
     return resolved
 }
 
-private struct InitialModelSelection {
+struct InitialModelSelection {
     var model: Model?
     var scopedModel: ScopedModel?
     var cliThinkingLevel: ThinkingLevel?
+    var fallbackDiagnostic: ResourceDiagnostic? = nil
 }
 
-private func findInitialModelForSession(
+func findInitialModelForSession(
     _ parsed: Args,
     _ scopedModels: [ScopedModel],
     _ settingsManager: SettingsManager,
@@ -1029,32 +1051,36 @@ private func findInitialModelForSession(
 
         let reason = restored == nil ? "model no longer exists" : (hasApiKey ? "model is not available for this account" : "no API key available")
         restoreWarning = "Could not restore model \(modelInfo.provider)/\(modelInfo.modelId) (\(reason))."
-        if shouldPrintMessages {
-            print("Warning: \(restoreWarning!)")
+    }
+
+    func selectionForFallback(_ model: Model) -> InitialModelSelection {
+        let diagnostic: ResourceDiagnostic?
+        if restoreWarning != nil, let saved = sessionContext.model {
+            diagnostic = ResourceDiagnostic(type: "warning",
+                message: "Could not restore model \(saved.provider)/\(saved.modelId). Using \(model.provider)/\(model.id)")
+        } else {
+            diagnostic = nil
         }
+        return InitialModelSelection(model: model, scopedModel: nil, cliThinkingLevel: nil,
+            fallbackDiagnostic: diagnostic)
     }
 
     if let provider = settingsManager.getDefaultProvider(),
        let modelId = settingsManager.getDefaultModel(),
        let model = modelRegistry.find(provider, modelId),
        await modelRegistry.isAvailable(model) {
-        return InitialModelSelection(model: model, scopedModel: nil, cliThinkingLevel: nil)
+        return selectionForFallback(model)
     }
 
     let available = await modelRegistry.getAvailable()
     if let preferred = await selectDefaultModel(available: available, registry: modelRegistry) {
-        if restoreWarning != nil && shouldPrintMessages {
-            print("Falling back to: \(preferred.provider)/\(preferred.id)")
-        }
-        return InitialModelSelection(model: preferred, scopedModel: nil, cliThinkingLevel: nil)
+        return selectionForFallback(preferred)
     }
     if let fallback = available.first {
-        if restoreWarning != nil && shouldPrintMessages {
-            print("Falling back to: \(fallback.provider)/\(fallback.id)")
-        }
-        return InitialModelSelection(model: fallback, scopedModel: nil, cliThinkingLevel: nil)
+        return selectionForFallback(fallback)
     }
     if restoreWarning != nil, shouldPrintMessages {
+        print("Warning: \(restoreWarning!)")
         print("No fallback model available.")
     }
     return InitialModelSelection(model: nil, scopedModel: nil, cliThinkingLevel: nil)

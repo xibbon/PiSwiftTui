@@ -26,6 +26,46 @@ private final class RenderingTerminal: Terminal {
 }
 
 @MainActor @Suite(.serialized) struct RenderingV085Tests {
+    @Test("adds OSC 133 zone markers once across repeated renders")
+    func assistantMarkersOnceAcrossRepeatedRenders() {
+        let message = AssistantMessage(content: [.text(TextContent(text: "hello"))],
+            api: .anthropicMessages, provider: "anthropic", model: "test",
+            usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0),
+            stopReason: .stop)
+        let component = AssistantMessageComponent(message: message)
+        let first = component.render(width: 40)
+        let second = component.render(width: 40)
+        #expect(first == second)
+        #expect(first.first?.components(separatedBy: "\u{001B}]133;A\u{0007}").count == 2)
+        #expect(first.last?.components(separatedBy: "\u{001B}]133;B\u{0007}").count == 2)
+        let firstAddress = first.withUnsafeBufferPointer { $0.baseAddress }
+        let secondAddress = second.withUnsafeBufferPointer { $0.baseAddress }
+        #expect(firstAddress == secondAddress)
+
+        component.updateContent(AssistantMessage(content: [
+            .text(TextContent(text: "calling tool")),
+            .toolCall(ToolCall(id: "tool-1", name: "read", arguments: [:]))
+        ], api: .anthropicMessages, provider: "anthropic", model: "test",
+            usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0),
+            stopReason: .toolUse))
+        #expect(!component.render(width: 40).joined().contains("\u{001B}]133;A\u{0007}"))
+        component.updateContent(message)
+        #expect(component.render(width: 40).first?.contains("\u{001B}]133;A\u{0007}") == true)
+    }
+
+    @Test("adds OSC 133 zone markers once across repeated renders", arguments: [20])
+    func userMarkersOnceAcrossRepeatedRenders(_ width: Int) {
+        let component = UserMessageComponent(text: "hello")
+        let first = component.render(width: width)
+        let second = component.render(width: width)
+        #expect(first == second)
+        #expect(first.first?.components(separatedBy: "\u{001B}]133;A\u{0007}").count == 2)
+        #expect(first.last?.components(separatedBy: "\u{001B}]133;B\u{0007}").count == 2)
+        #expect(first.withUnsafeBufferPointer { $0.baseAddress } == second.withUnsafeBufferPointer { $0.baseAddress })
+        component.invalidate()
+        #expect(component.render(width: width) == first)
+    }
+
     @Test func workingIndicatorUsesBorderAndFitsNarrowWidths() throws {
         let ui = TUI(terminal: RenderingTerminal())
         let indicator = WorkingStatusIndicator(ui: ui, indicator: LoaderIndicatorOptions(frames: ["*"]))

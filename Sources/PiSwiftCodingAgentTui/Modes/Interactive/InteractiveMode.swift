@@ -301,6 +301,10 @@ public final class InteractiveMode {
     // Swift also settles idle manual compaction. Keep its result until the next run.
     private var reportingManualCompaction = false
     private var altScreenRenderer: AltScreenRenderer?
+    var suspendProcessForTesting: (() -> Void)?
+    var defaultWorkingIndicatorFramesForTesting: [String]?
+    var didShowExtensionErrorForTesting: ((HookError) -> Void)?
+    var didShowRuntimeDiagnosticForTesting: ((ResourceDiagnostic) -> Void)?
     var clipboardCopy: (String) -> PiSwiftCodingAgent.ClipboardCopyResult = copyToClipboard
     var sessionShareDependencies = SessionShareDependencies()
     var clipboardFiles: () throws -> [String]? = readClipboardFilePaths
@@ -314,6 +318,7 @@ public final class InteractiveMode {
     private var changelogMarkdown: String?
     private var extensionChangelogUpdates: [ExtensionChangelogUpdate] = []
     private var reportedInstallFailures: Set<PackageInstallFailure> = []
+    private var reportedModelScopeDiagnostics: Set<String> = []
     private var scopedModels: [ScopedModel] = []
     private var fdPath: String?
     private var verboseStartup = false
@@ -487,6 +492,9 @@ public final class InteractiveMode {
         runtime?.setRebindSession { [weak self] next in
             await self?.rebindSession(next)
         }
+        runtime?.setBeforeSessionInvalidate { @MainActor [weak self] in
+            self?.resetExtensionUIForReplacement()
+        }
     }
 
     /// Construct a mounted component host for embedding and deterministic event tests.
@@ -581,6 +589,7 @@ public final class InteractiveMode {
         guard let tui else { return }
         registerTerminalIOErrorHandler()
         tui.setClearOnShrink(session.settingsManager.getClearOnShrink())
+        installSuspendSignalHandler(on: tui)
 
         tui.onGlobalInput = { [weak self] data in
             guard let self else { return false }
@@ -769,6 +778,7 @@ public final class InteractiveMode {
         subscribeToAgent()
         await initializeHooksAndCustomTools()
         configureKeyHandlers()
+        await session.startExtensions()
 
         onThemeChange { [weak self] in
             Task { @MainActor in
@@ -890,6 +900,14 @@ public final class InteractiveMode {
             let hint = failure.scope == "temporary" ? "Check the source and try again."
                 : "Run \"pi remove \(failure.source)\(failure.scope == "project" ? " --local" : "")\" to remove it from settings.json."
             showWarning("Extension package \"\(failure.source)\": failed to install (\(failure.message)). \(hint)")
+        }
+    }
+
+    public func showPackageProgress(_ event: ProgressEvent) {
+        guard let message = event.message, !message.isEmpty else { return }
+        switch event.type {
+        case "error": showWarning(message)
+        default: showStatus(message)
         }
     }
 
@@ -1045,7 +1063,7 @@ public final class InteractiveMode {
     }
 
     @MainActor
-    func initializeHooksAndCustomTools(emitStartEvent: Bool = true) async {
+    func initializeHooksAndCustomTools() async {
         guard let session else { return }
 
         mcpUi?.attach(custom: { [weak self] factory in
@@ -1232,7 +1250,7 @@ public final class InteractiveMode {
                 }
             },
             appendEntryHandler: { [weak session, weak self] customType, data in
-                _ = session?.sessionManager.appendCustomEntry(customType, data)
+                _ = session?.appendExtensionEntry(customType, data)
                 // A persisted display-only entry may arrive while the assistant is still
                 // streaming. Rebuild the persisted transcript and restore the live
                 // assistant last so the visual order mirrors the session file.
@@ -1307,12 +1325,11 @@ public final class InteractiveMode {
         _ = hookRunner.onError { [weak self] error in
             Task { @MainActor in
                 self?.showHookError(error.hookPath, error.error, error.stack)
+                self?.didShowExtensionErrorForTesting?(error)
             }
         }
 
         setupHookShortcuts(hookRunner)
-
-        if emitStartEvent { _ = await hookRunner.emit(SessionStartEvent()) }
 
         rebuildAutocomplete()
 
@@ -1328,21 +1345,27 @@ public final class InteractiveMode {
 
     @MainActor
     func handleHookNewSession(_ options: HookNewSessionOptions?) async -> HookCommandResult {
-        guard let session else { return HookCommandResult(cancelled: true) }
+        guard let runtime else { return HookCommandResult(cancelled: true) }
 
         loadingAnimation?.stop()
         loadingAnimation = nil
         clearWorkingIndicator()
 
-        guard await session.newSession(NewSessionOptions(parentSession: options?.parentSession)) else {
+        let next: AgentSession
+        do {
+            next = try await runtime.newSessionRebinding(NewSessionOptions(parentSession: options?.parentSession))
+        } catch AgentSessionRuntimeError.switchCancelled {
+            return HookCommandResult(cancelled: true)
+        } catch {
+            showError(error.localizedDescription)
             return HookCommandResult(cancelled: true)
         }
 
         if let setup = options?.setup {
-            await setup(session.sessionManager)
+            await setup(next.sessionManager)
         }
         // v0.87.1: the session is canonical; rebuild agent state from it (includes setup entries).
-        session.refreshContext()
+        next.refreshContext()
         reportingManualCompaction = false
         programStatus.reset()
         altScreenRenderer?.resetTextSelection()
@@ -1355,6 +1378,7 @@ public final class InteractiveMode {
 
         chatContainer.addChild(Spacer(1))
         chatContainer.addChild(ThemedText({ theme.fg(.accent, "✓ New session started") }, paddingX: 1, paddingY: 0))
+        showRuntimeDiagnostics()
         scheduleRender()
 
         return HookCommandResult(cancelled: false)
@@ -1362,20 +1386,19 @@ public final class InteractiveMode {
 
     @MainActor
     private func handleHookFork(_ entryId: String) async -> HookCommandResult {
-        guard let session else { return HookCommandResult(cancelled: true) }
+        guard let runtime, let session else { return HookCommandResult(cancelled: true) }
 
         do {
-            let result = try await session.fork(entryId)
-            if result.cancelled {
-                return HookCommandResult(cancelled: true)
-            }
+            let selectedText = session.getUserMessagesForForking().first { $0.entryId == entryId }?.text ?? ""
+            _ = try await runtime.forkRebinding(entryId)
 
             reportingManualCompaction = false
             programStatus.reset()
             chatContainer.clear()
             renderInitialMessages()
-            editor?.setText(result.selectedText)
+            editor?.setText(selectedText)
             showStatus("Forked to new session")
+            showRuntimeDiagnostics()
             return HookCommandResult(cancelled: false)
         } catch {
             showHookError("fork", error.localizedDescription)
@@ -1727,7 +1750,7 @@ public final class InteractiveMode {
         } : nil
         let indicator = workingIndicatorOptions.map {
             LoaderIndicatorOptions(frames: $0.frames, intervalMs: $0.intervalMs)
-        }
+        } ?? defaultWorkingIndicatorFramesForTesting.map { LoaderIndicatorOptions(frames: $0) }
         return WorkingStatusIndicator(ui: tui, message: workingMessage ?? defaultWorkingMessage,
                                       indicator: indicator, colorFn: color)
     }
@@ -1902,7 +1925,7 @@ public final class InteractiveMode {
     @MainActor
     private func showHookError(_ hookPath: String, _ error: String, _ stack: String? = nil) {
         let errorText = ThemedText({
-            theme.fg(.error, "Hook \"\(hookPath)\" error: \(error)") },
+            theme.fg(.error, "Extension \"\(hookPath)\" error: \(error)") },
             paddingX: tuiConfiguration.outputPad,
             paddingY: 0
         )
@@ -2037,7 +2060,10 @@ public final class InteractiveMode {
     func renderStartupDiagnostics() {
         for status in startupToolStatuses { showManagedToolStatus(status) }
         startupToolStatuses.removeAll()
+        let runtimeDiagnostics = runtime?.takeUnreportedDiagnostics() ?? []
+        let runtimeKeys = Set(runtimeDiagnostics.map { "\($0.type):\($0.message)" })
         for diagnostic in startupDiagnostics {
+            guard !runtimeKeys.contains("\(diagnostic.type):\(diagnostic.message)") else { continue }
             switch diagnostic.type {
             case "error": showError(diagnostic.message)
             case "warning": showWarning(diagnostic.message)
@@ -2045,6 +2071,37 @@ public final class InteractiveMode {
             }
         }
         startupDiagnostics.removeAll()
+        for diagnostic in runtimeDiagnostics {
+            switch diagnostic.type {
+            case "error": showError(diagnostic.message)
+            case "warning": showWarning(diagnostic.message)
+            default: showStatus(diagnostic.message)
+            }
+            didShowRuntimeDiagnosticForTesting?(diagnostic)
+        }
+    }
+
+    private func showRuntimeDiagnostics() {
+        guard let runtime else { return }
+        for diagnostic in runtime.takeUnreportedDiagnostics() {
+            switch diagnostic.type {
+            case "error": showError(diagnostic.message)
+            case "warning": showWarning(diagnostic.message)
+            default: showStatus(diagnostic.message)
+            }
+            didShowRuntimeDiagnosticForTesting?(diagnostic)
+        }
+    }
+
+    private func resetExtensionUIForReplacement() {
+        resetExtensionDialogs()
+        setWorkingMessage(nil)
+        setWorkingIndicator(nil)
+        setHiddenThinkingLabel(nil)
+        hookWidgets.removeAll()
+        hookWidgetOrder.removeAll()
+        autocompleteProviderWrappers.removeAll()
+        hookShortcuts.removeAll()
     }
 
     private func mountWorkingIndicator() {
@@ -2557,7 +2614,7 @@ public final class InteractiveMode {
     private func addThinkingDropNotice(_ notice: ThinkingDropNotice) {
         guard session?.settingsManager.getShowCacheMissNotices() == true else { return }
         chatContainer.addChild(Spacer(1))
-        chatContainer.addChild(ThemedText({ theme.fg(.warning, thinkingDropNoticeText(notice)) }, paddingX: 1, paddingY: 0))
+        chatContainer.addChild(ThemedText({ theme.fg(.warning, notice.text) }, paddingX: 1, paddingY: 0))
     }
 
     @MainActor
@@ -3123,6 +3180,11 @@ public final class InteractiveMode {
     @MainActor
     private func handleCtrlZ() {
         guard let tui else { return }
+        if let suspendProcessForTesting {
+            tui.stop()
+            suspendProcessForTesting()
+            return
+        }
         let signalSource = DispatchSource.makeSignalSource(signal: SIGCONT, queue: .main)
         signal(SIGCONT, SIG_IGN)
         signalSource.setEventHandler { [weak self] in
@@ -3138,6 +3200,10 @@ public final class InteractiveMode {
 
         tui.stop()
         kill(getpid(), SIGTSTP)
+    }
+
+    func installSuspendSignalHandler(on tui: TUI) {
+        tui.setSuspendSignalHandler { [weak self] in self?.handleCtrlZ() }
     }
 
     @MainActor
@@ -3160,7 +3226,7 @@ public final class InteractiveMode {
     func performShutdown(fromSignal: Bool = false) async {
         guard !isShuttingDown else { return }
         isShuttingDown = true
-        resetExtensionDialogs()
+        resetExtensionUIForReplacement()
         mcpUi?.cancelManager()
         loadingAnimation?.stop()
         loadingAnimation = nil
@@ -4383,10 +4449,14 @@ public final class InteractiveMode {
             guard let patterns = session.settingsManager.getEnabledModels(), !patterns.isEmpty else {
                 return []
             }
-            let scoped = await resolveModelScope(patterns, session.modelRegistry)
-            var ids = scoped.map { "\($0.model.provider)/\($0.model.id)" }
+            let result = await resolveModelScopeWithDiagnostics(patterns, session.modelRegistry)
+            for diagnostic in result.diagnostics where self.reportedModelScopeDiagnostics.insert(diagnostic.message).inserted {
+                self.showWarning(diagnostic.message)
+            }
+            var ids = result.scopedModels.map { "\($0.model.provider)/\($0.model.id)" }
             for pattern in patterns {
-                if await resolveModelScope([pattern], session.modelRegistry).isEmpty, !ids.contains(pattern) { ids.append(pattern) }
+                if await resolveModelScopeWithDiagnostics([pattern], session.modelRegistry).scopedModels.isEmpty,
+                   !ids.contains(pattern) { ids.append(pattern) }
             }
             return ids
         }
@@ -4406,8 +4476,11 @@ public final class InteractiveMode {
             let enabledAvailable = enabledIds.filter { availableIds.contains($0) }
             if !enabledAvailable.isEmpty && !availableIds.isSubset(of: Set(enabledIds)) {
                 let currentThinkingLevel = session.agent.state.thinkingLevel
-                let scoped = await resolveModelScope(enabledAvailable, session.modelRegistry)
-                let resolved = scoped.map { scopedModel in
+                let scopeResult = await resolveModelScopeWithDiagnostics(enabledAvailable, session.modelRegistry)
+                for diagnostic in scopeResult.diagnostics where self.reportedModelScopeDiagnostics.insert(diagnostic.message).inserted {
+                    self.showWarning(diagnostic.message)
+                }
+                let resolved = scopeResult.scopedModels.map { scopedModel in
                     let level = scopedModel.isThinkingExplicit ? (scopedModel.thinkingLevel ?? .off) : currentThinkingLevel
                     return ScopedModel(model: scopedModel.model, thinkingLevel: level, isThinkingExplicit: scopedModel.isThinkingExplicit)
                 }
@@ -4584,17 +4657,16 @@ public final class InteractiveMode {
                 Task {
                     guard let self else { return }
                     do {
-                        let result = try await session.fork(entryId)
-                        if result.cancelled {
-                            self.scheduleRender()
-                            return
-                        }
+                        guard let runtime = self.runtime else { return }
+                        let selectedText = messages.first { $0.entryId == entryId }?.text ?? ""
+                        _ = try await runtime.forkRebinding(entryId)
                         self.reportingManualCompaction = false
                         self.programStatus.reset()
                         self.chatContainer.clear()
                         self.renderInitialMessages()
-                        self.editor?.setText(result.selectedText)
+                        self.editor?.setText(selectedText)
                         self.showStatus("Forked to new session")
+                        self.showRuntimeDiagnostics()
                     } catch {
                         self.showError(error.localizedDescription)
                     }
@@ -4687,7 +4759,7 @@ public final class InteractiveMode {
         guard let session else { return }
         if let runtime {
             do {
-                let next = try await runtime.switchSessionRebinding(sessionPath)
+                _ = try await runtime.switchSessionRebinding(sessionPath)
                 showStatus("Resumed session")
             } catch AgentSessionRuntimeError.missingSessionCwd(let issue) {
                 guard let choice = await showHookSelector(issue.prompt, issue.options) else {
@@ -4705,6 +4777,7 @@ public final class InteractiveMode {
                         showStatus("Resume cancelled")
                         return
                     }
+                    showRuntimeDiagnostics()
                     if choice == issue.options[0] {
                         showStatus("Resumed session in \(issue.fallbackCwd)")
                     } else {
@@ -4716,23 +4789,15 @@ public final class InteractiveMode {
             } catch { showError(error.localizedDescription) }
             return
         }
-        guard await session.switchSession(sessionPath) else { showStatus("Resume cancelled"); return }
-        resetSessionTranscript()
-        showStatus("Resumed session")
+        showError("Session runtime is unavailable")
     }
 
     @MainActor
     private func handleHookSwitchSession(_ path: String, options: HookSwitchSessionOptions?) async -> HookCommandResult {
-        guard let runtime else {
-            guard let session, await session.switchSession(path) else { return HookCommandResult(cancelled: true) }
-            resetSessionTranscript()
-            if let withSession = options?.withSession, let runner = session.hookRunner {
-                await withSession(runner.createCommandContext())
-            }
-            return HookCommandResult(cancelled: false)
-        }
+        guard let runtime else { return HookCommandResult(cancelled: true) }
         do {
             let next = try await runtime.switchSessionRebinding(path)
+            showRuntimeDiagnostics()
             if let withSession = options?.withSession, let runner = next.hookRunner {
                 await withSession(runner.createCommandContext())
             }
@@ -4757,6 +4822,7 @@ public final class InteractiveMode {
                 if let withSession = options?.withSession, let runner = next.hookRunner {
                     await withSession(runner.createCommandContext())
                 }
+                showRuntimeDiagnostics()
                 if choice == issue.options[0] {
                     showStatus("Resumed session in \(issue.fallbackCwd)")
                 } else {
@@ -4846,7 +4912,7 @@ public final class InteractiveMode {
         refreshHostSettingsAfterReload()
         updateTerminalTitle()
         subscribeToAgent()
-        await initializeHooksAndCustomTools(emitStartEvent: false)
+        await initializeHooksAndCustomTools()
         rebuildAutocomplete()
         resetSessionTranscript()
         ui.requestRender()
@@ -4869,6 +4935,7 @@ public final class InteractiveMode {
         }
         do {
             let result = try await runtime.importFromJsonl(resolved)
+            if !result.cancelled { showRuntimeDiagnostics() }
             if result.cancelled { showStatus("Import cancelled") }
             else if let next = runtime.session {
                 showStatus("Session imported from: \(inputPath)")
@@ -4881,6 +4948,7 @@ public final class InteractiveMode {
             if choice == issue.options[0] {
                 do {
                     let result = try await runtime.importFromJsonl(resolved, fallbackCwd: issue.fallbackCwd)
+                    if !result.cancelled { showRuntimeDiagnostics() }
                     if result.cancelled { showStatus("Import cancelled") }
                     else if let next = runtime.session {
                         showStatus("Session imported from: \(inputPath)")
@@ -4890,6 +4958,7 @@ public final class InteractiveMode {
                 do {
                     let next = try await runtime.forkAndSwitch(resolved, into: issue.fallbackCwd,
                         sessionDir: session.sessionManager.getSessionDir())
+                    showRuntimeDiagnostics()
                     showStatus("Forked into new session \(next.sessionManager.getSessionId()) in \(issue.fallbackCwd)")
                 } catch { showError("Failed to import session: \(error.localizedDescription)") }
             } else { showStatus("Import cancelled") }
@@ -5736,14 +5805,14 @@ public final class InteractiveMode {
             self.ui.requestRender()
         }
 
+        let extensionResult: AgentSession.ReloadExtensionsResult
         do {
-            try await session.reloadChecked()
+            extensionResult = try await session.reloadWithExtensions()
         } catch {
             restoreEditor(previousEditor)
             showWarning(error.localizedDescription)
             return
         }
-        let extensionResult = await session.reloadExtensions()
         refreshHostSettingsAfterReload()
         setWorkingMessage(nil)
         workingVisible = true
@@ -5786,6 +5855,8 @@ public final class InteractiveMode {
             extSummary = ", \(extDelta) extension\(extDelta == -1 ? "" : "s")"
         }
         showStatus("Reloaded skills, prompts, themes, keybindings\(extSummary)")
+        reportInstallFailures(session.resourceLoader.getExtensions().installFailures)
+        showRuntimeDiagnostics()
     }
 
     private func formatKeyDisplay(_ keys: [KeyId]) -> String {
@@ -5809,19 +5880,27 @@ public final class InteractiveMode {
 
     @MainActor
     func handleNewSessionCommand() {
-        guard let session else { return }
+        guard let session, let runtime else { return }
         // The command remains synchronous for the input handler. The session switch can run hooks.
         if session.hookRunner?.hasHandlers("session_before_switch") != true {
             programStatus.reset()
         }
         Task { @MainActor in
-            guard await session.newSession() else { return }
-            session.refreshContext()
+            do {
+                let next = try await runtime.newSessionRebinding()
+                next.refreshContext()
+            } catch AgentSessionRuntimeError.switchCancelled {
+                return
+            } catch {
+                showError(error.localizedDescription)
+                return
+            }
             reportingManualCompaction = false
             programStatus.reset()
             altScreenRenderer?.resetTextSelection()
             chatContainer.clear()
             showStatus("New session started")
+            showRuntimeDiagnostics()
             scheduleRender()
         }
     }
@@ -5830,18 +5909,17 @@ public final class InteractiveMode {
     /// position. Distinct from /fork (forks BEFORE a chosen previous user message).
     @MainActor
     private func handleCloneCommand() {
-        guard let session else { return }
+        guard let runtime else { return }
         Task {
             do {
-                let success = try await session.cloneAtLeaf()
-                if success {
-                    reportingManualCompaction = false
-                    programStatus.reset()
-                    chatContainer.clear()
-                    renderInitialMessages()
-                    showStatus("Cloned to new session")
-                    scheduleRender()
-                }
+                _ = try await runtime.cloneAtLeafRebinding()
+                reportingManualCompaction = false
+                programStatus.reset()
+                chatContainer.clear()
+                renderInitialMessages()
+                showStatus("Cloned to new session")
+                showRuntimeDiagnostics()
+                scheduleRender()
             } catch {
                 showError(error.localizedDescription)
             }

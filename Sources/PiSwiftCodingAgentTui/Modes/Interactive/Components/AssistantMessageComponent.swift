@@ -14,6 +14,7 @@ public final class AssistantMessageComponent: Container {
     private var lastMessage: AssistantMessage?
     private var thinkingVisibilityOverrides: [Int: Bool] = [:]
     private var hasToolCalls: Bool = false
+    private var zoneLines = ZoneLinesCache()
     private var markdownConfiguration: InteractiveTuiConfiguration
     private var isStreaming: Bool
     private let markdownRunner: HookRunner?
@@ -55,19 +56,19 @@ public final class AssistantMessageComponent: Container {
 
     public override func invalidate() {
         super.invalidate()
+        zoneLines.clear()
         if let lastMessage {
             updateContent(lastMessage)
         }
     }
 
     public override func render(width: Int) -> [String] {
-        var lines = super.render(width: width)
+        let lines = super.render(width: width)
         if hasToolCalls || lines.isEmpty {
             return lines
         }
-        lines[0] = OSC133_ZONE_START + lines[0]
-        lines[lines.count - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + lines[lines.count - 1]
-        return lines
+        return zoneLines.lines(for: lines, start: OSC133_ZONE_START,
+            end: OSC133_ZONE_END + OSC133_ZONE_FINAL)
     }
 
     public func setHideThinkingBlock(_ hide: Bool) {
@@ -233,6 +234,7 @@ public final class AssistantMessageComponent: Container {
             }
             return false
         }
+        if self.hasToolCalls != hasToolCalls { zoneLines.clear() }
         self.hasToolCalls = hasToolCalls
 
         if !hasToolCalls {

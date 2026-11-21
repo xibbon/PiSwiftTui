@@ -8,7 +8,12 @@ import Testing
 @testable import PiSwiftCodingAgentTui
 
 private final class ControlsResourceLoader: ResourceLoader {
-    func getExtensions() -> ExtensionsResult { ExtensionsResult(paths: [], diagnostics: []) }
+    private let reloadDiagnostic: ResourceDiagnostic?
+    private let currentDiagnostics = Mutex<[ResourceDiagnostic]>([])
+    init(reloadDiagnostic: ResourceDiagnostic? = nil) { self.reloadDiagnostic = reloadDiagnostic }
+    func getExtensions() -> ExtensionsResult {
+        ExtensionsResult(paths: [], diagnostics: currentDiagnostics.withLock { $0 })
+    }
     func getSkills() -> (skills: [Skill], diagnostics: [ResourceDiagnostic]) { ([], []) }
     func getPrompts() -> (prompts: [PromptTemplate], diagnostics: [ResourceDiagnostic]) { ([], []) }
     func getThemes() -> (themes: [HookThemeInfo], diagnostics: [ResourceDiagnostic]) { ([], []) }
@@ -17,7 +22,9 @@ private final class ControlsResourceLoader: ResourceLoader {
     func getAppendSystemPrompt() -> [String] { [] }
     func getPathMetadata() -> [String: PathMetadata] { [:] }
     func extendResources(_ paths: ResourceExtensionPaths) {}
-    func reload() async {}
+    func reload() async {
+        if let reloadDiagnostic { currentDiagnostics.withLock { $0.append(reloadDiagnostic) } }
+    }
 }
 
 private final class ControlsTerminal: Terminal {
@@ -92,8 +99,132 @@ private func controlsThinkingMessage() -> AssistantMessage {
     AssistantMessage(content: [.thinking(ThinkingContent(thinking: "private thought")), .text(TextContent(text: "answer"))], api: .anthropicMessages, provider: "anthropic", model: "test", usage: Usage(input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0), stopReason: .stop)
 }
 
+private func diagnosticControlsSession(_ manager: SessionManager, diagnostics: [ResourceDiagnostic],
+                                       runner: HookRunner? = nil, loader: ResourceLoader? = nil) -> AgentSession {
+    let model = t3aModel()
+    let state = AgentState(systemPrompt: "", model: model, tools: [])
+    let settings = SettingsManager.inMemory()
+    let registry = ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
+    return AgentSession(config: AgentSessionConfig(agent: Agent(AgentOptions(initialState: state)),
+        sessionManager: manager, settingsManager: settings, resourceLoader: loader ?? ControlsResourceLoader(),
+        hookRunner: runner, modelRegistry: registry, diagnostics: diagnostics))
+}
+
+private struct PT1EventFailure: LocalizedError {
+    var errorDescription: String? { "handler failed" }
+}
+
 @MainActor
 @Suite struct ExtensionUIControlsTests {
+    @Test("renders startup diagnostics inside the transcript")
+    func startupDiagnosticsStayInTranscript() {
+        let diagnostics = [ResourceDiagnostic(type: "error", message: "startup error"),
+            ResourceDiagnostic(type: "warning", message: "startup warning"),
+            ResourceDiagnostic(type: "info", message: "startup info")]
+        let session = diagnosticControlsSession(.inMemory("/tmp"), diagnostics: diagnostics)
+        let runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            diagnosticControlsSession(args.sessionManager, diagnostics: diagnostics)
+        }, initialSession: session)
+        defer { runtime.dispose() }
+        let mode = InteractiveMode(session: session, version: "test", runtime: runtime,
+            startupDiagnostics: diagnostics)
+        mode.renderStartupDiagnostics()
+        for diagnostic in diagnostics {
+            #expect(mode.chatContainer.render(width: 160).joined().components(separatedBy: diagnostic.message).count == 2)
+        }
+        #expect(runtime.takeUnreportedDiagnostics().isEmpty)
+    }
+
+    @Test("returns each diagnostic once, at startup and after replacements")
+    func runtimeDiagnosticsAppearOnceAfterNewSession() async throws {
+        let startup = ResourceDiagnostic(type: "warning", message: "startup warning")
+        let replacement = ResourceDiagnostic(type: "error", message: "replacement error")
+        let session = diagnosticControlsSession(.inMemory("/tmp"), diagnostics: [startup])
+        let runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            diagnosticControlsSession(args.sessionManager, diagnostics: [replacement])
+        }, initialSession: session)
+        defer { runtime.dispose() }
+        let tui = TUI(terminal: ControlsTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor, runtime: runtime)
+        mode.renderStartupDiagnostics()
+        #expect(mode.chatContainer.render(width: 160).joined().contains(startup.message))
+        let (events, continuation) = AsyncStream<ResourceDiagnostic>.makeStream()
+        mode.didShowRuntimeDiagnosticForTesting = { diagnostic in _ = continuation.yield(diagnostic) }
+        mode.handleNewSessionCommand()
+        var iterator = events.makeAsyncIterator()
+        let observed = try #require(await iterator.next())
+        #expect(observed.message == replacement.message)
+        #expect(runtime.takeUnreportedDiagnostics().isEmpty)
+        #expect(mode.chatContainer.render(width: 160).joined().contains(replacement.message))
+    }
+
+    @Test("reports unmatched enabledModels patterns once at startup, not again on new_session")
+    func repeatedModelScopeWarningAppearsOnce() async throws {
+        let warning = ResourceDiagnostic(type: "warning",
+            message: "No models match pattern \"github-copilot/missing-model\"")
+        let session = diagnosticControlsSession(.inMemory("/tmp"), diagnostics: [warning])
+        let runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            diagnosticControlsSession(args.sessionManager, diagnostics: [warning])
+        }, initialSession: session)
+        defer { runtime.dispose() }
+        let tui = TUI(terminal: ControlsTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor, runtime: runtime)
+        let shown = Mutex(0)
+        mode.didShowRuntimeDiagnosticForTesting = { _ in shown.withLock { $0 += 1 } }
+        mode.renderStartupDiagnostics()
+        #expect(shown.withLock { $0 } == 1)
+        _ = try await runtime.newSessionRebinding()
+        mode.renderStartupDiagnostics()
+        #expect(shown.withLock { $0 } == 1)
+        #expect(runtime.takeUnreportedDiagnostics().isEmpty)
+    }
+
+    @Test("shows newly discovered reload diagnostics in the chat once")
+    func reloadDiagnosticsAppearOnce() async throws {
+        let warning = ResourceDiagnostic(type: "warning", message: "reload package warning")
+        let loader = ControlsResourceLoader(reloadDiagnostic: warning)
+        let session = diagnosticControlsSession(.inMemory("/tmp"), diagnostics: [], loader: loader)
+        let runtime = AgentSessionRuntime(agentDir: "/tmp", factory: { args in
+            diagnosticControlsSession(args.sessionManager, diagnostics: [], loader: loader)
+        }, initialSession: session)
+        defer { runtime.dispose() }
+        let tui = TUI(terminal: ControlsTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor, runtime: runtime)
+        await mode.handleReloadCommand()
+        let output = mode.chatContainer.render(width: 160).joined()
+        #expect(output.components(separatedBy: warning.message).count == 2)
+        #expect(runtime.takeUnreportedDiagnostics().isEmpty)
+    }
+
+    @Test("reports a throwing handler to the extension error listener instead of stderr")
+    func piEventsErrorsReachChat() async throws {
+        let manager = SessionManager.inMemory("/tmp")
+        let bus = EventBusImpl()
+        let loaded = ExtensionLoader.load(InlineExtension(name: "boom") { api in
+            api.events.on("test:boom") { _ in throw PT1EventFailure() }
+        }, cwd: "/tmp", eventBus: bus)
+        let hook = try #require(loaded.hook)
+        let runner = HookRunner([hook], "/tmp", manager,
+            ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false))
+        let session = diagnosticControlsSession(manager, diagnostics: [], runner: runner)
+        defer { session.dispose() }
+        let tui = TUI(terminal: ControlsTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor)
+        await mode.initializeHooksAndCustomTools()
+        let (events, continuation) = AsyncStream<HookError>.makeStream()
+        mode.didShowExtensionErrorForTesting = { error in _ = continuation.yield(error) }
+        bus.emit("test:boom", nil)
+        var iterator = events.makeAsyncIterator()
+        let report = try #require(await iterator.next())
+        #expect(report.event == "events:test:boom")
+        #expect(mode.chatContainer.render(width: 160).joined().contains(
+            "Extension \"<inline:boom>\" error: handler failed"))
+    }
+
     @Test(arguments: [false, true])
     func visibilityRemovesAndRestoresIndicator(_ embedded: Bool) async throws {
         let host = ControlsHost(streaming: true, embedded: embedded)
@@ -223,10 +354,12 @@ private func controlsThinkingMessage() -> AssistantMessage {
             return LoadExtensionsResult(hooks: [])
         })
         defer { host.close() }
+        host.mode.defaultWorkingIndicatorFramesForTesting = ["fixed-default"]
         await host.mode.initializeHooksAndCustomTools()
         let ui = host.runner.getUIContext()
         host.mode.handleAgentEvent(.turnStart)
         let defaultIndicator = try #require(host.mode.loadingAnimation).getRenderedIndicator()
+        #expect(defaultIndicator == "fixed-default")
         ui.setWorkingVisible(false)
         ui.setWorkingIndicator(WorkingIndicatorOptions(frames: ["custom-frame"], intervalMs: 60_000))
         ui.setWorkingMessage("Extension work")

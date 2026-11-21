@@ -7,6 +7,8 @@ private let OSC133_ZONE_END = "\u{001B}]133;B\u{0007}"
 private let OSC133_ZONE_FINAL = "\u{001B}]133;C\u{0007}"
 
 public final class UserMessageComponent: Container {
+    private var zoneLines = ZoneLinesCache()
+
     public init(
         text: String,
         markdownConfiguration: InteractiveTuiConfiguration = InteractiveTuiConfiguration(),
@@ -36,10 +38,14 @@ public final class UserMessageComponent: Container {
     }
 
     public override func render(width: Int) -> [String] {
-        var lines = super.render(width: width)
+        let lines = super.render(width: width)
         if lines.isEmpty { return lines }
-        lines[0] = OSC133_ZONE_START + lines[0]
-        lines[lines.count - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + lines[lines.count - 1]
-        return lines
+        return zoneLines.lines(for: lines, start: OSC133_ZONE_START,
+            end: OSC133_ZONE_END + OSC133_ZONE_FINAL)
+    }
+
+    public override func invalidate() {
+        super.invalidate()
+        zoneLines.clear()
     }
 }

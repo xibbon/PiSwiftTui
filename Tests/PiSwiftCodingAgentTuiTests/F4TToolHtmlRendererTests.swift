@@ -33,6 +33,16 @@ struct F4TToolHtmlRendererTests {
         #expect(internalBlank.expanded == ansiLinesToHtml(["one", "", "two"]))
     }
 
+    @Test("trims TUI spacing lines from custom tool result HTML")
+    func trimsEscapeOnlyLinesFromCustomToolHtml() async throws {
+        // pi-mono v1.6.0 export-html-whitespace.test.ts:22-30.
+        let component = F4THtmlLines(["", "\u{1b}[31mone\u{1b}[0m", "two", "\u{1b}[0m\u{1b}]8;;\u{07}"])
+        let slots = ToolRenderers(renderResult: { _, _, _, _ in component })
+        let renderer = TuiToolHtmlRenderer(theme: theme, cwd: "/tmp", getRenderers: { _ in slots })
+        let html = try #require(await renderer.renderResult(toolCallId: "escape", name: "custom", result: [], details: nil, isError: false))
+        #expect(html.expanded == ansiLinesToHtml(["\u{1b}[31mone\u{1b}[0m", "two"]))
+    }
+
     @Test func rendersAtDefaultAndSuppliedWidthWithoutTrimmingCallLines() async throws {
         for width in [100, 73] {
             let component = F4THtmlLines(["", "call", ""])
