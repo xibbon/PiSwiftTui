@@ -23,35 +23,44 @@ private final class PendingHookRequests: Sendable {
 }
 
 final class RpcOutput: Sendable {
-    private let write: @Sendable ([String: Any]) -> Void
     private let writeLine: @Sendable (String) -> Void
+    let writeError: @Sendable (String) -> Void
+    private let useColor: Bool
 
-    init(output: MachineReadableOutput) {
-        self.write = { output.writeJSONLine($0) }
-        self.writeLine = { output.writeString($0 + "\n") }
+    init(writeLine: @escaping @Sendable (String) -> Void,
+         writeError: @escaping @Sendable (String) -> Void, useColor: Bool) {
+        self.writeLine = writeLine
+        self.writeError = writeError
+        self.useColor = useColor
     }
 
-    init(write: @escaping @Sendable ([String: Any]) -> Void) {
-        self.write = write
-        self.writeLine = { line in
-            if let data = line.data(using: .utf8),
-               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+    convenience init(write: @escaping @Sendable ([String: Any]) -> Void) {
+        self.init(writeLine: { line in
+            if let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] {
                 write(object)
             }
-        }
+        }, writeError: { fputs($0, stderr) }, useColor: shouldUseStderrColor())
     }
 
     static func takeOverStdout() -> RpcOutput {
-        RpcOutput(output: takeOverStdoutForMachineReadableOutput())
+        let output = takeOverStdoutForMachineReadableOutput()
+        return RpcOutput(writeLine: { output.writeString($0) },
+                         writeError: { fputs($0, stderr) }, useColor: shouldUseStderrColor())
     }
 
     func send(_ object: [String: Any]) {
-        write(object)
+        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
+        sendLine(String(decoding: data, as: UTF8.self))
     }
 
     /// Send an already-serialized JSON line (keeps ordered system-prompt sections intact).
     func sendLine(_ line: String) {
-        writeLine(line)
+        writeLine(line + "\n")
+    }
+
+    func reportDiagnostics(_ runtime: AgentSessionRuntime?) {
+        guard let runtime else { return }
+        writeDiagnosticsToStderr(runtime.takeUnreportedDiagnostics(), useColor: useColor, write: writeError)
     }
 }
 
@@ -442,8 +451,16 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
         RpcHookUIContext(output: output, pending: pendingHookRequests)
     }
 
-    @Sendable func bind(_ session: AgentSession, emitStart: Bool) async -> @Sendable () -> Void {
-    if let hookRunner = session.hookRunner {
+    @Sendable func bind(_ session: AgentSession) {
+        let unsubscribe = session.subscribe { event in
+            output.sendLine(encodeSessionEventJSON(event))
+            if case .agentSettled = event { shutdown.settled(session) }
+        }
+        unsubscribeState.withLock { $0 = unsubscribe }
+        guard let hookRunner = session.hookRunner else { return }
+        let actions = NoninteractiveSessionActions(session: session, runtime: runtime,
+            reportDiagnostics: { [weak runtime] in output.reportDiagnostics(runtime) },
+            reportError: { output.writeError($0 + "\n") })
         hookRunner.initialize(
             getModel: { [weak session] in session?.agent.state.model },
             getSystemPrompt: { [weak session] in session?.agent.state.systemPrompt },
@@ -457,7 +474,7 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
                 }
             },
             appendEntryHandler: { [weak session] customType, data in
-                session?.sessionManager.appendCustomEntry(customType, data)
+                _ = session?.appendExtensionEntry(customType, data)
             },
             setSessionNameHandler: { [weak session] name in
                 _ = session?.sessionManager.appendSessionInfo(name)
@@ -474,37 +491,40 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
             setActiveToolsHandler: { [weak session] toolNames in
                 session?.setActiveToolsByName(toolNames)
             },
+            newSessionHandler: runtime == nil ? nil : actions.newSession,
+            forkHandler: runtime == nil ? nil : actions.fork,
+            navigateTreeHandler: actions.navigateTree,
+            switchSessionOptionsHandler: runtime == nil ? nil : actions.switchSession,
             shutdownHandler: {
                 shutdown.request()
             },
+            reloadHandler: actions.reload,
+            isIdle: { [weak session] in session?.isIdle ?? true },
+            waitForIdle: { [weak session] in await session?.waitForIdle() },
+            abort: { [weak session] in Task { await session?.abort() } },
+            hasPendingMessages: { [weak session] in (session?.pendingMessageCount ?? 0) > 0 },
             uiContext: uiContext,
             mode: .rpc,
             hasUI: false
         )
-        _ = hookRunner.onError { error in
+        let stopReportingErrors = hookRunner.onError { error in
             output.send([
-                "type": "hook_error",
-                "hookPath": error.hookPath,
+                "type": "extension_error",
+                "extensionPath": error.hookPath,
                 "event": error.event,
                 "error": error.error,
-                "stack": error.stack as Any,
             ])
         }
-
-        if emitStart { _ = await hookRunner.emit(SessionStartEvent()) }
+        unsubscribeState.withLock { removeListeners in
+            removeListeners = {
+                unsubscribe()
+                stopReportingErrors()
+            }
+        }
     }
 
-    if emitStart { await session.emitCustomToolSessionEvent(.start, previousSessionFile: nil) }
-
-    return session.subscribe { event in
-        output.sendLine(encodeSessionEventJSON(event))
-        if case .agentSettled = event { shutdown.settled(session) }
-    }
-    }
-
-    let initialUnsubscribe = await bind(session, emitStart: true)
-    unsubscribeState.withLock { $0 = initialUnsubscribe }
     runtime?.setRebindSession { next in
+        await NoninteractiveSessionActions.prepareReplacement(next)
         let previous = unsubscribeState.withLock { value -> (@Sendable () -> Void)? in
             let old = value
             value = nil
@@ -513,16 +533,19 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
         previous?()
         await installDefaultToolHtmlRenderer(next)
         startCatalogRefresh(next)
-        let unsubscribe = await bind(next, emitStart: false)
         currentSession.withLock { $0 = next }
         shutdown.updateSession(next)
-        unsubscribeState.withLock { $0 = unsubscribe }
+        bind(next)
     }
     defer {
         runtime?.setRebindSession(nil)
         unsubscribeState.withLock { $0?(); $0 = nil }
     }
 
+    bind(session)
+    await session.startExtensions()
+    await session.emitCustomToolSessionEvent(.start, previousSessionFile: nil)
+    output.reportDiagnostics(runtime)
     shutdown.inputDidAttach()
     let inputTask = Task.detached {
         while !Task.isCancelled, let line = readInputLine() {
@@ -571,36 +594,22 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
             continue
         }
         shutdown.beginCommand()
-        if commandType == "switch_session", let runtime {
-            let sessionPath = dict["sessionPath"] as? String
-            guard let sessionPath else {
-                output.send(makeErrorResponse(idValue, commandType, "Missing sessionPath"))
-                shutdown.endCommand()
-                continue
-            }
-            do {
-                _ = try await runtime.switchSessionRebinding(sessionPath)
-                output.send(makeSuccessResponse(idValue, commandType, ["cancelled": false]))
-            } catch AgentSessionRuntimeError.switchCancelled {
-                output.send(makeSuccessResponse(idValue, commandType, ["cancelled": true]))
-            } catch {
-                output.send(makeErrorResponse(idValue, commandType, error.localizedDescription))
-            }
-        } else {
-            await dispatchRpcCommand(commandType, dict, session, output)
-        }
+        await dispatchRpcCommand(commandType, dict, session, output, runtime: runtime)
         shutdown.endCommand()
     }
     await pendingCompactions.waitForAll()
 }
 
-func dispatchRpcCommand(_ type: String, _ command: [String: Any], _ session: AgentSession, _ output: RpcOutput) async {
+func dispatchRpcCommand(_ type: String, _ command: [String: Any], _ session: AgentSession,
+                        _ output: RpcOutput, runtime: AgentSessionRuntime? = nil) async {
     if type == "get_messages" {
         output.sendLine(encodeRpcMessagesResponse(command["id"], messages: session.messages))
         return
     }
     do {
-        output.send(try await handleRpcCommand(type, command, session, output))
+        output.send(try await handleRpcCommand(type, command, session, output, runtime: runtime))
+    } catch AgentSessionRuntimeError.switchCancelled {
+        output.send(makeSuccessResponse(command["id"], type, ["cancelled": true]))
     } catch {
         output.send(makeErrorResponse(command["id"], type, error.localizedDescription))
     }
@@ -617,7 +626,8 @@ func handleRpcCommand(
     _ commandType: String,
     _ dict: [String: Any],
     _ session: AgentSession,
-    _ output: RpcOutput
+    _ output: RpcOutput,
+    runtime: AgentSessionRuntime? = nil
 ) async throws -> [String: Any] {
     let idValue = dict["id"]
 
@@ -669,7 +679,13 @@ func handleRpcCommand(
 
     case "new_session":
         let parentSession = dict["parentSession"] as? String
-        let cancelled = !(await session.newSession(NewSessionOptions(parentSession: parentSession)))
+        let options = parentSession.map { NewSessionOptions(parentSession: $0) }
+        if let runtime {
+            try await runtime.newSessionRebinding(options)
+            output.reportDiagnostics(runtime)
+            return makeSuccessResponse(idValue, "new_session", ["cancelled": false])
+        }
+        let cancelled = !(await session.newSession(options))
         return makeSuccessResponse(idValue, "new_session", ["cancelled": cancelled])
 
     case "get_state":
@@ -804,6 +820,11 @@ func handleRpcCommand(
         guard let sessionPath = dict["sessionPath"] as? String else {
             return makeErrorResponse(idValue, "switch_session", "Missing sessionPath")
         }
+        if let runtime {
+            try await runtime.switchSessionRebinding(sessionPath)
+            output.reportDiagnostics(runtime)
+            return makeSuccessResponse(idValue, "switch_session", ["cancelled": false])
+        }
         let cancelled = !(await session.switchSession(sessionPath))
         return makeSuccessResponse(idValue, "switch_session", ["cancelled": cancelled])
 
@@ -811,12 +832,23 @@ func handleRpcCommand(
         guard let entryId = dict["entryId"] as? String else {
             return makeErrorResponse(idValue, "fork", "Missing entryId")
         }
+        if let runtime {
+            let selected = session.getUserMessagesForForking().first { $0.entryId == entryId }
+            try await runtime.forkRebinding(entryId)
+            output.reportDiagnostics(runtime)
+            return makeSuccessResponse(idValue, "fork", ["text": selected?.text ?? "", "cancelled": false])
+        }
         let result = try await session.fork(entryId)
         return makeSuccessResponse(idValue, "fork", ["text": result.selectedText, "cancelled": result.cancelled])
 
     case "clone":
         guard session.sessionManager.getLeafId() != nil else {
             return makeErrorResponse(idValue, "clone", "Cannot clone session: no current entry selected")
+        }
+        if let runtime {
+            try await runtime.cloneAtLeafRebinding()
+            output.reportDiagnostics(runtime)
+            return makeSuccessResponse(idValue, "clone", ["cancelled": false])
         }
         let cancelled = !(try await session.cloneAtLeaf())
         return makeSuccessResponse(idValue, "clone", ["cancelled": cancelled])

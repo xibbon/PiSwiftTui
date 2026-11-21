@@ -393,6 +393,9 @@ func buildCLISession(
 
     let fileCommands = loadSlashCommands(LoadSlashCommandsOptions(cwd: cwd, agentDir: agentDir))
     let promptTemplates = resourceLoader.getPrompts().prompts
+    if !isInteractive {
+        runtimeDiagnostics += collectSettingsDiagnostics(settingsManager)
+    }
     let createdSession = AgentSession(config: AgentSessionConfig(
         agent: createdAgent,
         sessionManager: sessionManager,

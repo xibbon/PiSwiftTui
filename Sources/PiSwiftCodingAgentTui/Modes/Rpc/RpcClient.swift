@@ -191,17 +191,15 @@ public enum RpcHookUIResponse: Sendable {
     }
 }
 
-public struct RpcHookError: Sendable {
-    public var hookPath: String
+public struct RpcExtensionError: Sendable {
+    public var extensionPath: String
     public var event: String
     public var error: String
-    public var stack: String?
 
-    public init(hookPath: String, event: String, error: String, stack: String? = nil) {
-        self.hookPath = hookPath
+    public init(extensionPath: String, event: String, error: String) {
+        self.extensionPath = extensionPath
         self.event = event
         self.error = error
-        self.stack = stack
     }
 }
 
@@ -286,7 +284,7 @@ public struct RpcAgentEvent: Sendable {
 public enum RpcEvent: Sendable {
     case agent(RpcAgentEvent)
     case hookUI(RpcHookUIRequest)
-    case hookError(RpcHookError)
+    case extensionError(RpcExtensionError)
     case unknown([String: AnyCodable])
 }
 
@@ -910,18 +908,17 @@ func decodeRpcLine(_ line: String) -> (object: [String: Any], ordered: OrderedJS
     return (object, ordered)
 }
 
-private func decodeRpcEvent(_ dict: [String: Any], ordered: OrderedJSON? = nil) -> RpcEvent {
+func decodeRpcEvent(_ dict: [String: Any], ordered: OrderedJSON? = nil) -> RpcEvent {
     if let type = dict["type"] as? String, type == "hook_ui_request" {
         if let request = decodeHookUIRequest(dict) {
             return .hookUI(request)
         }
     }
-    if let type = dict["type"] as? String, type == "hook_error" {
-        let hookPath = dict["hookPath"] as? String ?? ""
-        let event = dict["event"] as? String ?? ""
-        let error = dict["error"] as? String ?? ""
-        let stack = dict["stack"] as? String
-        return .hookError(RpcHookError(hookPath: hookPath, event: event, error: error, stack: stack))
+    if dict["type"] as? String == "extension_error",
+       let path = dict["extensionPath"] as? String,
+       let event = dict["event"] as? String,
+       let error = dict["error"] as? String {
+        return .extensionError(RpcExtensionError(extensionPath: path, event: event, error: error))
     }
     if let event = decodeAgentEvent(dict, ordered: ordered) {
         return .agent(event)

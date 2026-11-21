@@ -163,7 +163,6 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         let trust = trustContext.trust
         let settingsManager = trustContext.settingsManager
         clientIdentityPolicy.useSettings(settingsManager)
-        var runtimeDiagnostics: [ResourceDiagnostic] = []
         if isInteractive, let useTheme = cli.useTheme {
             var overrides = Settings()
             overrides.theme = useTheme
@@ -256,11 +255,6 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             initialScopeDiagnostics = scope.diagnostics.map {
                 ResourceDiagnostic(type: $0.type.rawValue, message: $0.message)
             }
-            if !isInteractive {
-                for warning in modelScopeWarningLines(scope.diagnostics) {
-                    fputs(warning + "\n", stderr)
-                }
-            }
             time("resolveModelScope")
         }
 
@@ -302,6 +296,12 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             sessionContext,
             shouldPrintMessages
         )
+        let modelDiagnostics = initialScopeDiagnostics + initialSelection.diagnostics
+        let initialDiagnostics = (isInteractive ? [] : startupSettingsDiagnostics) + modelDiagnostics
+        if initialSelection.diagnostics.contains(where: { $0.type == "error" }) {
+            reportStartupDiagnostics(deduplicateDiagnostics(startupSettingsDiagnostics + modelDiagnostics))
+            throw ExitCode.failure
+        }
         let initialModel = initialSelection.model
         let initialMessageResult = try prepareInitialMessage(
             &parsed,
@@ -319,6 +319,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         )
 
         if !isInteractive && initialModel == nil {
+            reportStartupDiagnostics(deduplicateDiagnostics(initialDiagnostics))
             fputs("No models available.\n", stderr)
             fputs("Set an API key environment variable (ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, etc.)\n", stderr)
             fputs("Or create \(getModelsPath())\n", stderr)
@@ -337,6 +338,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             }()
 
             guard let apiKeyModel else {
+                reportStartupDiagnostics(deduplicateDiagnostics(initialDiagnostics))
                 fputs("--api-key requires a model to be specified via --model, --provider/--model, or --models\n", stderr)
                 Darwin.exit(1)
             }
@@ -347,6 +349,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         if !isInteractive, let model = initialModel {
             let apiKey = await authStorage.getApiKey(model.provider)
             if apiKey == nil {
+                reportStartupDiagnostics(deduplicateDiagnostics(initialDiagnostics))
                 fputs("No API key found for \(model.provider)\n", stderr)
                 Darwin.exit(1)
             }
@@ -361,13 +364,11 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             sessionContext: sessionContext, shouldPrintMessages: shouldPrintMessages,
             isInteractive: isInteractive, resolvedOffline: resolvedOffline, isReplacement: false,
             packageProgress: packageProgress,
-            constructionDiagnostics: initialScopeDiagnostics
-                + (isInteractive ? initialSelection.fallbackDiagnostic.map { [$0] } ?? [] : [])
+            constructionDiagnostics: initialDiagnostics
         )
         let resourceLoader = startupBundle!.resourceLoader
         let customToolsResult = startupBundle!.customToolsResult
         let mcpUi = startupBundle!.mcpUi
-        runtimeDiagnostics += startupBundle!.diagnostics
         sessionLifecycle.install(startupBundle!.session)
         defer { sessionLifecycle.disposeOnce() }
         let replacementArgs = parsed
@@ -432,15 +433,17 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                 initialThinking: thinking, sessionContext: context, shouldPrintMessages: false,
                 isInteractive: isInteractive, resolvedOffline: resolvedOffline, isReplacement: true,
                 packageProgress: packageProgress,
-                constructionDiagnostics: replacementScopeDiagnostics
-                    + (isInteractive ? selection.fallbackDiagnostic.map { [$0] } ?? [] : [])
+                constructionDiagnostics: replacementScopeDiagnostics + selection.diagnostics
             )
             bundleBox.withLock { $0 = bundle }
             return bundle.session
         }, initialSession: startupBundle!.session)
         sessionLifecycle.installRuntime(runtime)
 
-        runtimeDiagnostics += collectSettingsDiagnostics(settingsManager)
+        var runtimeDiagnostics = startupBundle!.diagnostics
+        if isInteractive {
+            runtimeDiagnostics += collectSettingsDiagnostics(settingsManager)
+        }
         let diagnosticDisposition = startupDiagnosticDisposition(
             startup: startupSettingsDiagnostics,
             runtime: runtimeDiagnostics,
@@ -450,8 +453,8 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             resourcesShown: settingsManager.getQuietStartup().showsStartupDetails(verbose: parsed.verbose == true)
         )
         let startupDiagnostics = diagnosticDisposition.diagnostics
-        if diagnosticDisposition.shouldPrint { reportStartupDiagnostics(startupDiagnostics) }
         if diagnosticDisposition.hasRuntimeErrors {
+            reportStartupDiagnostics(startupDiagnostics)
             await sessionLifecycle.shutdownAndDispose()
             throw ExitCode.failure
         }
@@ -536,7 +539,8 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                     appMode == .json ? .json : .text,
                     parsed.messages,
                     initialMessageResult.message,
-                    initialMessageResult.images
+                    initialMessageResult.images,
+                    runtime: runtime
                 )
                 await sessionLifecycle.shutdownAndDispose()
                 if status != 0 {
@@ -736,6 +740,10 @@ Environment Variables:
   ZAI_API_KEY             - ZAI API key
   DEEPSEEK_API_KEY        - DeepSeek API key
   FIREWORKS_API_KEY       - Fireworks AI API key
+  QWEN_TOKEN_PLAN_TEAM_API_KEY     - Qwen Token Plan Team API key (international region)
+  QWEN_TOKEN_PLAN_TEAM_CN_API_KEY  - Qwen Token Plan Team API key (China region)
+  QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY - Qwen Token Plan Individual API key (international region)
+  QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY - Qwen Token Plan Individual API key (China region)
   \(ENV_AGENT_DIR) - Session storage directory (default: ~/\(CONFIG_DIR_NAME)/agent)
   \(ENV_CODING_AGENT_SESSION_DIR) - Override session file directory
 
@@ -859,10 +867,7 @@ Built-in Tool Names:
 }
 
 func reportStartupDiagnostics(_ diagnostics: [ResourceDiagnostic]) {
-    for diagnostic in diagnostics {
-        let prefix = diagnostic.type == "error" ? "Error: " : diagnostic.type == "warning" ? "Warning: " : ""
-        fputs(prefix + diagnostic.message + "\n", stderr)
-    }
+    writeDiagnosticsToStderr(diagnostics)
 }
 
 struct PreparedInitialMessage {
@@ -987,6 +992,11 @@ struct InitialModelSelection {
     var scopedModel: ScopedModel?
     var cliThinkingLevel: ThinkingLevel?
     var fallbackDiagnostic: ResourceDiagnostic? = nil
+    var cliDiagnostics: [ResourceDiagnostic] = []
+
+    var diagnostics: [ResourceDiagnostic] {
+        cliDiagnostics + [fallbackDiagnostic].compactMap { $0 }
+    }
 }
 
 func findInitialModelForSession(
@@ -1002,25 +1012,26 @@ func findInitialModelForSession(
     var restoreWarning: String?
 
     if let provider = parsed.provider, !provider.isEmpty, parsed.model?.isEmpty != false {
-        fputs("Error: --provider requires --model (for example: --provider \(provider) --model <pattern>)\n", stderr)
-        Darwin.exit(1)
+        return InitialModelSelection(model: nil, scopedModel: nil, cliThinkingLevel: nil, cliDiagnostics: [
+            ResourceDiagnostic(type: "error",
+                message: "--provider requires --model (for example: --provider \(provider) --model <pattern>)"),
+        ])
     }
 
     if parsed.model != nil {
         let resolved = await resolveStartupCliModel(parsed, modelRegistry)
+        var diagnostics: [ResourceDiagnostic] = []
         if let warning = resolved.warning {
-            fputs("Warning: \(warning)\n", stderr)
+            diagnostics.append(ResourceDiagnostic(type: "warning", message: warning))
         }
         if let error = resolved.error {
-            fputs("\(error)\n", stderr)
-            Darwin.exit(1)
+            diagnostics.append(ResourceDiagnostic(type: "error", message: error))
+        } else if resolved.model == nil {
+            let display = parsed.provider.map { "\($0)/\(parsed.model ?? "")" } ?? parsed.model ?? ""
+            diagnostics.append(ResourceDiagnostic(type: "error", message: "Model \(display) not found"))
         }
-        if let model = resolved.model {
-            return InitialModelSelection(model: model, scopedModel: nil, cliThinkingLevel: resolved.thinkingLevel)
-        }
-        let display = parsed.provider != nil ? "\(parsed.provider!)/\(parsed.model ?? "")" : (parsed.model ?? "")
-        fputs("Model \(display) not found\n", stderr)
-        Darwin.exit(1)
+        return InitialModelSelection(model: resolved.model, scopedModel: nil, cliThinkingLevel: resolved.thinkingLevel,
+            cliDiagnostics: diagnostics)
     }
 
     if useScopedModels {
