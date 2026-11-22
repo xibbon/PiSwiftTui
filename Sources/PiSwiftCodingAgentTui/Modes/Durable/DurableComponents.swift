@@ -119,8 +119,13 @@ func describeTask(_ node: TaskGraphNode) -> String {
     switch node.state {
     case .waiting(_, let on, _): status = "waiting on " + on.map { String($0.rawValue) }.joined(separator: ", ")
     case .sleeping(let phase, let until):
-        let time = Date(timeIntervalSince1970: until / 1000).ISO8601Format()
-        status = "sleeping \(phase) until \(time)"
+        // v1.6.0: a sleep that waits only for signals has no deadline.
+        if let until {
+            let time = Date(timeIntervalSince1970: until / 1000).ISO8601Format()
+            status = "sleeping \(phase) until \(time)"
+        } else {
+            status = "sleeping \(phase) until a signal"
+        }
     case .completing(let outcome): status = "completing (\(outcome))"
     case .pending(let phase), .running(let phase): status = "\(node.state.status) \(phase)"
     }
