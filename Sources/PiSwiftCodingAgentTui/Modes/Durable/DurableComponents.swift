@@ -126,6 +126,10 @@ func describeTask(_ node: TaskGraphNode) -> String {
         } else {
             status = "sleeping \(phase) until a signal"
         }
+    case .signalSleeping(let phase, let until, let signals):
+        let keys = signals.map { "\($0.signal)/\($0.key)" }.joined(separator: ", ")
+        let deadline = until.map { " or until " + Date(timeIntervalSince1970: $0 / 1000).ISO8601Format() } ?? ""
+        status = "sleeping \(phase) for \(keys)\(deadline)"
     case .completing(let outcome): status = "completing (\(outcome))"
     case .pending(let phase), .running(let phase): status = "\(node.state.status) \(phase)"
     }

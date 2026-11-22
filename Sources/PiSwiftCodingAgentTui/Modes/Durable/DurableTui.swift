@@ -307,6 +307,12 @@ final class DurableTui {
                 let time = Date(timeIntervalSince1970: task.until / 1000).ISO8601Format()
                 status.addChild(Text(theme.fg(.muted, "\(task.kind) #\(task.id.rawValue): waiting until \(time) (\(task.phase))"), paddingX: 1, paddingY: 0))
             }
+            // v1.6.0: a task asleep on signals, with or without a deadline.
+            for task in view.signalSleepingTasks {
+                let keys = task.signals.map { "\($0.signal)/\($0.key)" }.joined(separator: ", ")
+                let deadline = task.until.map { " or until " + Date(timeIntervalSince1970: $0 / 1000).ISO8601Format() } ?? ""
+                status.addChild(Text(theme.fg(.muted, "\(task.kind) #\(task.id.rawValue): waiting for \(keys)\(deadline) (\(task.phase))"), paddingX: 1, paddingY: 0))
+            }
         }
         let canProgress = terminalState == nil && view.activity == .progressing
         let live = view.live
