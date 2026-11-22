@@ -3351,11 +3351,14 @@ public final class InteractiveMode {
         tui?.terminal.write("\u{001B}]133;\(marker)\u{0007}")
     }
 
-    func stopInteractiveTui(_ output: FullscreenExitOutput? = nil) {
+    func stopInteractiveTui(_ output: FullscreenExitOutput? = nil, stdoutIsTTY: Bool = isatty(STDOUT_FILENO) == 1,
+                            agentDir: String = getAgentDir()) {
         if tui?.mode == .altScreen, (output ?? session?.settingsManager.getFullscreenExitOutput()) == .resumeHint {
             altScreenRenderer?.stop(preserveScreen: true)
             tui?.stop()
-            if let session { tui?.terminal.write("\nResume this session with: \(APP_NAME) --resume \(session.sessionId)\n") }
+            if let session, let hint = resumeHintText(session.sessionManager, stdoutIsTTY: stdoutIsTTY, agentDir: agentDir) {
+                tui?.terminal.write(hint)
+            }
         } else {
             tui?.stop()
         }

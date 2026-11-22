@@ -564,8 +564,10 @@ private final class ResourceList: Component, SystemCursorAware {
             return
         }
 
+        let previousQuery = searchInput.getValue()
         searchInput.handleInput(data)
-        filterItems(searchInput.getValue())
+        let query = searchInput.getValue()
+        if query != previousQuery { filterItems(query) }
     }
 
     private func refreshBuiltinFlags() {

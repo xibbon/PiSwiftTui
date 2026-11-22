@@ -357,7 +357,11 @@ public final class ScopedModelsSelectorComponent: Container, MouseFocusOwner, Sy
             return
         }
 
+        let previousQuery = searchInput.getValue()
         searchInput.handleInput(data)
+        let query = searchInput.getValue()
+        guard query != previousQuery else { return }
+        if !query.isEmpty { selectedIndex = 0 }
         refresh()
     }
 

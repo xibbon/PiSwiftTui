@@ -31,6 +31,7 @@ func t1EmergencyExitFixture() async throws {
     await tui.waitForRender()
     terminal.write("\u{001B}[>3u\u{001B}[>4;2m")
     tui.setProgress(true)
+    if mode.hasPrefix("pt3-interactive") { host.stopInteractiveTui(.transcript) }
     if mode.hasPrefix("stop") { tui.stop() }
     if mode.hasPrefix("restart") {
         tui.stop()
@@ -45,7 +46,7 @@ func t1EmergencyExitFixture() async throws {
 
 @Suite("T1 host exit restore", .serialized)
 struct T1ExitRestoreTests {
-    @Test(.timeLimit(.minutes(1)), arguments: ["exit-main", "exit-alt", "stop-alt", "restart-alt"])
+    @Test(.timeLimit(.minutes(1)), arguments: ["exit-main", "exit-alt", "stop-alt", "restart-alt", "pt3-interactive-alt"])
     func processExitRestoresMountedHost(_ mode: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("t1-exit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -108,8 +109,13 @@ struct T1ExitRestoreTests {
         for reset in ["[?2004l", "[<u", "[>4;0m"] {
             #expect(text.components(separatedBy: escape + reset).count - 1 == count, "\(text)")
         }
-        if mode.hasPrefix("stop") {
+        if mode.hasPrefix("stop") || mode.hasPrefix("pt3-interactive") {
             #expect(afterExit.isEmpty)
+            let beforeExit = String(text[..<marker.lowerBound])
+            #expect(beforeExit.contains(escape + "[?2004l"))
+            #expect(beforeExit.contains(escape + "[<u"))
+            #expect(beforeExit.contains(escape + "[?25h"))
+            if mode.contains("alt") { #expect(beforeExit.contains(escape + "[?1006l")) }
         } else {
             #expect(afterExit.contains(escape + "[?2004l"))
             #expect(afterExit.contains(escape + "[?25h"))

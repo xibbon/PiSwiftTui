@@ -38,11 +38,11 @@ private final class PortTerminal: Terminal {
     func setTitle(_ title: String) {}
 }
 
-private func portSession() -> AgentSession {
+private func portSession(sessionManager: SessionManager = .inMemory("/tmp")) -> AgentSession {
     let settings = SettingsManager.inMemory()
     let agent = Agent()
     agent.model = Model(id: "test", name: "test", api: .anthropicMessages, provider: "anthropic", baseUrl: "https://example.invalid", reasoning: true, input: [.text], cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0), contextWindow: 200_000, maxTokens: 20_000)
-    return AgentSession(config: AgentSessionConfig(agent: agent, sessionManager: .inMemory("/tmp"), settingsManager: settings, resourceLoader: PortResourceLoader(), modelRegistry: ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)))
+    return AgentSession(config: AgentSessionConfig(agent: agent, sessionManager: sessionManager, settingsManager: settings, resourceLoader: PortResourceLoader(), modelRegistry: ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)))
 }
 
 private func diagnosticMessage(count: Int = 1, timestamp: Int64 = 1) -> AssistantMessage {
@@ -297,8 +297,17 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
     }
 
     @Test(arguments: [FullscreenExitOutput.transcript, .resumeHint])
-    func fullscreenExitOutputMatchesSetting(_ output: FullscreenExitOutput) async {
-        let session = portSession(); defer { session.dispose() }
+    func fullscreenExitOutputMatchesSetting(_ output: FullscreenExitOutput) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pt3-hint-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cwd = root.appendingPathComponent("project")
+        let agentDir = root.appendingPathComponent("agent")
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let safePath = "--" + cwd.path.replacingOccurrences(of: "/", with: "-") + "--"
+        let sessionDir = agentDir.appendingPathComponent("sessions").appendingPathComponent(safePath)
+        let manager = SessionManager.create(cwd.path, sessionDir.path, sessionId: "persisted")
+        manager.appendMessage(.user(UserMessage(content: .text("saved"))))
+        let session = portSession(sessionManager: manager); defer { session.dispose() }
         let terminal = PortTerminal()
         let tui = TUI(terminal: terminal)
         let renderer = tui.enableAltScreen()
@@ -309,9 +318,25 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
         terminal.writes = ""
         let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
         let mode = InteractiveMode(session: session, tui: tui, editor: editor, renderer: renderer)
-        mode.stopInteractiveTui(output)
+        mode.stopInteractiveTui(output, stdoutIsTTY: true, agentDir: agentDir.path)
         #expect(terminal.writes.contains("TRANSCRIPT_SENTINEL") == (output == .transcript))
-        #expect(terminal.writes.contains("Resume this session with:") == (output == .resumeHint))
+        let label = ProcessInfo.processInfo.environment["NO_COLOR"] == nil
+            ? "\u{001B}[2mTo resume this session:\u{001B}[22m" : "To resume this session:"
+        #expect(terminal.writes.contains("\(label)\npi --session \(session.sessionId)\n") == (output == .resumeHint))
+    }
+
+    @Test func inMemoryFullscreenExitHasNoResumeHint() async {
+        let session = portSession(); defer { session.dispose() }
+        let terminal = PortTerminal()
+        let tui = TUI(terminal: terminal)
+        let renderer = tui.enableAltScreen()
+        _ = tui.switchRenderer(to: .altScreen)
+        tui.start()
+        await tui.waitForRender()
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor, renderer: renderer)
+        mode.stopInteractiveTui(.resumeHint, stdoutIsTTY: true)
+        #expect(!terminal.writes.contains("To resume this session:"))
     }
 
     @Test func completedCompactionRendersRetainedMessagesThenSummaryAndCost() throws {

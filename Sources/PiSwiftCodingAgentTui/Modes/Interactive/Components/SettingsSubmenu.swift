@@ -72,9 +72,12 @@ public final class SelectSubmenu: Container, MouseFocusOwner, SystemCursorAware,
 
     public override func handleInput(_ data: String) {
         guard let searchInput, !isSelectNavigation(data) else { selectList.handleInput(data); return }
+        let previousQuery = searchInput.getValue()
         searchInput.handleInput(data)
         let query = searchInput.getValue()
-        rebuild(query.isEmpty ? allOptions : fuzzyFilter(allOptions, query) { "\($0.label) \($0.description ?? "")" }, preselect: "")
+        if query != previousQuery {
+            rebuild(query.isEmpty ? allOptions : fuzzyFilter(allOptions, query) { "\($0.label) \($0.description ?? "")" }, preselect: "")
+        }
     }
 }
 

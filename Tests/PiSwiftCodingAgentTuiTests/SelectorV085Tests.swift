@@ -114,6 +114,17 @@ struct SelectorV085Tests {
         #expect(cancelled)
     }
 
+    @Test func thinkingCursorKeysDoNotRebuildList() {
+        let selector = ThinkingSelectorComponent(currentLevel: .low, availableLevels: [.low, .medium, .high],
+            onSelect: { _ in }, onCancel: {})
+        selector.handleInput("\u{001B}[B")
+        let list = selector.getSelectList()
+        let selected = list.getSelectedItem()?.value
+        selector.handleInput("\u{001B}[D"); selector.handleInput("\u{001B}[H")
+        #expect(selector.getSelectList() === list)
+        #expect(selector.getSelectList().getSelectedItem()?.value == selected)
+    }
+
     private func modelSelector(models: [Model], current: Model?, defaultModel: ModelSelection? = nil,
                                onSelect: @escaping (Model) -> Void = { _ in }, onDefault: ((Model) -> Void)? = nil) -> ModelSelectorComponent {
         let registry = ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
@@ -160,6 +171,19 @@ struct SelectorV085Tests {
         for character in "alpha" { selector.handleInput(String(character)) }
         #expect(selectorText(selector).contains("→ ✓ alpha-1 [test]"))
         #expect(!selectorText(selector).contains("beta [test]"))
+    }
+
+    @Test("keeps the selection when a cursor key leaves the query unchanged")
+    func modelCursorKeepsBrowsedSelection() {
+        let models = (1...3).map { selectorModel("alpha-\($0)") }
+        var selected = ""
+        let selector = modelSelector(models: models, current: models[0], onSelect: { selected = $0.id })
+        defer { selector.closeSelector() }
+        for character in "alpha" { selector.handleInput(String(character)) }
+        selector.handleInput("\u{001B}[B"); selector.handleInput("\u{001B}[B")
+        selector.handleInput("\u{001B}[D"); selector.handleInput("\u{001B}[H")
+        selector.handleInput("\r")
+        #expect(selected == "alpha-3")
     }
 
     @Test func modelScopePreservesOrderAndSelectsCurrent() throws {
@@ -247,6 +271,29 @@ struct SelectorV085Tests {
         #expect(persisted.count == 1 && persisted[0] == nil)
     }
 
+    @Test("selects the best match after typing a query, even after scrolling")
+    func scopedQuerySelectsBestMatch() {
+        let models = ["gpt-4o", "gpt-4o-mini", "claude", "gemini"].map { selectorModel($0) }
+        var changes: [[String]?] = []
+        let selector = ScopedModelsSelectorComponent(config: ModelsConfig(allModels: models, enabledModelIds: [], hasEnabledModelsFilter: true),
+            callbacks: ModelsCallbacks(onChange: { changes.append($0) }, onPersist: { _ in }, onCancel: {}))
+        for _ in 0..<3 { selector.handleInput("\u{001B}[B") }
+        for character in "gpt-4o" { selector.handleInput(String(character)) }
+        selector.handleInput("\r")
+        #expect(changes.last == ["test/gpt-4o"])
+    }
+
+    @Test("keeps the selection when a cursor key leaves the query unchanged")
+    func scopedCursorKeepsBrowsedSelection() {
+        let models = ["gpt-4o", "gpt-4o-mini", "claude"].map { selectorModel($0) }
+        var changes: [[String]?] = []
+        let selector = ScopedModelsSelectorComponent(config: ModelsConfig(allModels: models, enabledModelIds: [], hasEnabledModelsFilter: true),
+            callbacks: ModelsCallbacks(onChange: { changes.append($0) }, onPersist: { _ in }, onCancel: {}))
+        for character in "gpt" { selector.handleInput(String(character)) }
+        selector.handleInput("\u{001B}[B"); selector.handleInput("\u{001B}[D"); selector.handleInput("\r")
+        #expect(changes.last == ["test/gpt-4o-mini"])
+    }
+
     @Test func settingsCyclesFullscreenValues() {
         var exits: [FullscreenExitOutput] = [], scrollbars: [FullscreenScrollbarMode] = [], copies: [Bool] = []
         var callbacks = selectorCallbacks()
@@ -321,6 +368,16 @@ struct SelectorV085Tests {
         menu.handleInput("\r")
         #expect(selected == "b")
         #expect(selectorText(menu).contains("Type to filter · Enter to select · Esc to go back"))
+    }
+
+    @Test("keeps the selection when a cursor key leaves the query unchanged")
+    func settingsSubmenuCursorKeepsBrowsedSelection() {
+        var selected = ""
+        let menu = SelectSubmenu(title: "Theme", description: "", options: ["dark-blue", "dark-green", "light"].map { SelectItem(value: $0, label: $0) },
+            currentValue: "light", onSelect: { selected = $0 }, onCancel: {}, searchable: true)
+        for character in "dark" { menu.handleInput(String(character)) }
+        menu.handleInput("\u{001B}[B"); menu.handleInput("\u{001B}[D"); menu.handleInput("\u{001B}[H"); menu.handleInput("\r")
+        #expect(selected == "dark-green")
     }
 
     @Test func steppedSubmenuBackAndLoopKeepContext() {

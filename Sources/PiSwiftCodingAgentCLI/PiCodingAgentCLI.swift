@@ -7,6 +7,27 @@ import PiSwiftAgent
 import PiSwiftCodingAgent
 import PiSwiftCodingAgentTui
 
+/// Keep output after a startup TUI stop in the same synchronous write path as terminal restore.
+private func writeAfterStartupPicker(_ text: String) {
+    let bytes = Array(text.utf8)
+    bytes.withUnsafeBytes { buffer in
+        guard let base = buffer.baseAddress else { return }
+        var offset = 0
+        while offset < buffer.count {
+            let count = Darwin.write(STDOUT_FILENO, base.advanced(by: offset), buffer.count - offset)
+            if count > 0 { offset += count }
+            else if count < 0 && errno == EINTR { continue }
+            else { break }
+        }
+    }
+}
+
+private func writeSessionResolutionLine(_ text: String) {
+    let color = text == "Aborted." ? "2" : "33"
+    let useColor = isatty(STDOUT_FILENO) == 1 && ProcessInfo.processInfo.environment["NO_COLOR"] == nil
+    writeAfterStartupPicker(useColor ? "\u{001B}[\(color)m\(text)\u{001B}[0m\n" : text + "\n")
+}
+
 func selectStartupInlineExtensions(
     _ extensions: [InlineExtension],
     disabledPaths: Set<String>,
@@ -175,21 +196,6 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         initTheme(themeName, enableWatcher: isInteractive)
         time("initTheme")
 
-        // If stdin is a pipe, read all of it and prepend to the initial message
-        if appMode != .rpc, !stdinIsTTY {
-            var stdinContent = ""
-            while let line = readLine(strippingNewline: false) {
-                stdinContent += line
-            }
-            if !stdinContent.isEmpty {
-                if parsed.messages.isEmpty {
-                    parsed.messages.append(stdinContent)
-                } else {
-                    parsed.messages[0] = stdinContent + parsed.messages[0]
-                }
-            }
-        }
-
         var resumeSession: String? = nil
         if parsed.resume == true {
             _ = KeybindingsManager.create()
@@ -212,7 +218,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                 }
             )
             if resumeSession == nil {
-                print("No session selected")
+                writeAfterStartupPicker("No session selected\n")
                 return
             }
         }
@@ -227,7 +233,24 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                 resolvedSessionDirArgs.sessionDir = settingsDir
             }
         }
-        var selectedSessionManager = try createSessionManager(resolvedSessionDirArgs, cwd: cwd, resumeSession: resumeSession)
+        var selectedSessionManager: SessionManager
+        if let sessionArgument = resolvedSessionDirArgs.session {
+            do {
+                guard let opened = try await openSessionArgument(sessionArgument, cwd: cwd,
+                    sessionDir: resolvedSessionDirArgs.sessionDir, announce: writeSessionResolutionLine,
+                    confirm: { message in
+                        writeAfterStartupPicker("\(message) [y/N] ")
+                        let answer = readLine()?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        return answer == "y" || answer == "yes"
+                    }) else { return }
+                selectedSessionManager = opened
+            } catch SessionArgumentError.notFound(let value) {
+                fputs("No session found matching '\(value)'\n", stderr)
+                Darwin.exit(1)
+            }
+        } else {
+            selectedSessionManager = try createSessionManager(resolvedSessionDirArgs, cwd: cwd, resumeSession: resumeSession)
+        }
         if let issue = getMissingSessionCwdIssue(selectedSessionManager, fallbackCwd: cwd),
            issue.sessionFile != nil {
             if isInteractive {
@@ -245,6 +268,16 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             sessionManager.appendSessionInfo(name)
         }
         time("createSessionManager")
+
+        // Read piped prompts after session selection so a global-session confirmation can read stdin.
+        if appMode != .rpc, !stdinIsTTY {
+            var stdinContent = ""
+            while let line = readLine(strippingNewline: false) { stdinContent += line }
+            if !stdinContent.isEmpty {
+                if parsed.messages.isEmpty { parsed.messages.append(stdinContent) }
+                else { parsed.messages[0] = stdinContent + parsed.messages[0] }
+            }
+        }
 
         var scopedModels: [ScopedModel] = []
         var initialScopeDiagnostics: [ResourceDiagnostic] = []
@@ -956,7 +989,8 @@ func createSessionManager(_ parsed: Args, cwd: String, resumeSession: String?) t
         return try SessionManager.openValidated(resumeSession, parsed.sessionDir)
     }
     if let session = parsed.session {
-        return try SessionManager.openValidated(session, parsed.sessionDir)
+        guard isSessionPathArgument(session) else { throw SessionArgumentError.requiresResolution(session) }
+        return try SessionManager.openValidated(resolveSessionPathArgument(session, cwd: cwd), parsed.sessionDir)
     }
     if parsed.continue == true {
         return SessionManager.continueRecent(cwd, parsed.sessionDir)

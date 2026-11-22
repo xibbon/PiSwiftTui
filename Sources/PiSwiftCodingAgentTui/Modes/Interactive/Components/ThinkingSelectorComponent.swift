@@ -68,8 +68,10 @@ public final class ThinkingSelectorComponent: Container, MouseFocusOwner, Focusa
             return
         }
         if isSelectNavigation(data) { selectList.handleInput(data); return }
+        let previousQuery = searchInput.getValue()
         searchInput.handleInput(data)
         let query = searchInput.getValue()
+        guard query != previousQuery else { return }
         let items = query.isEmpty ? allItems : fuzzyFilter(allItems, query) { "\($0.value) \($0.description ?? "")" }
         rebuild(items, preselect: selectList.getSelectedItem()?.value)
     }

@@ -219,7 +219,7 @@ public final class OAuthSelectorComponent: Container, Focusable, SystemCursorAwa
         filteredProviders = query.isEmpty ? allProviders : fuzzyFilter(allProviders, query) {
             "\($0.name) \($0.id) \($0.authType.rawValue) \($0.method?.name ?? "")"
         }
-        selectedIndex = max(0, min(selectedIndex, max(0, filteredProviders.count - 1)))
+        selectedIndex = query.isEmpty ? max(0, min(selectedIndex, max(0, filteredProviders.count - 1))) : 0
         updateList()
     }
 
@@ -279,8 +279,10 @@ public final class OAuthSelectorComponent: Container, Focusable, SystemCursorAwa
             closeSelector()
             onCancelCallback()
         } else {
+            let previousQuery = searchInput.getValue()
             searchInput.handleInput(keyData)
-            filterProviders(searchInput.getValue())
+            let query = searchInput.getValue()
+            if query != previousQuery { filterProviders(query) }
         }
     }
 }

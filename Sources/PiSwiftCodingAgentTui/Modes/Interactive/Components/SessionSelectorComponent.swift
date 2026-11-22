@@ -85,6 +85,8 @@ final class SessionList: Component, SystemCursorAware {
     private var filteredSessions: [SessionInfo]
     private var selectedIndex: Int = 0
     private var selectedPath: String?
+    private var pendingSelectedPath: String?
+    private var selectionTouched = false
     private let searchInput: Input
     private var showCwd = false
     var onSelect: ((String) -> Void)?
@@ -111,14 +113,31 @@ final class SessionList: Component, SystemCursorAware {
         }
     }
 
-    func setSessions(_ sessions: [SessionInfo], showCwd: Bool) {
+    func setSessions(_ sessions: [SessionInfo], showCwd: Bool, partial: Bool = false) {
+        let target = selectionTouched ? (pendingSelectedPath ?? selectedPath) : nil
         allSessions = sessions
         self.showCwd = showCwd
         filterSessions(searchInput.getValue())
+        if !selectionTouched {
+            selectedIndex = 0
+        } else if let target {
+            if let index = filteredSessions.firstIndex(where: { $0.path == target }) {
+                selectedIndex = index
+                selectedPath = target
+                pendingSelectedPath = nil
+            } else if partial {
+                pendingSelectedPath = target
+            } else {
+                pendingSelectedPath = nil
+                selectedPath = filteredSessions[safe: selectedIndex]?.path
+            }
+        }
     }
 
     func resetNavigation() {
         selectedPath = nil
+        pendingSelectedPath = nil
+        selectionTouched = false
         selectedIndex = 0
     }
 
@@ -192,17 +211,23 @@ final class SessionList: Component, SystemCursorAware {
             return
         }
         if kb.matches(keyData, TUIKeybinding.selectUp) {
+            selectionTouched = true
+            pendingSelectedPath = nil
             selectedIndex = max(0, selectedIndex - 1)
             selectedPath = filteredSessions[safe: selectedIndex]?.path
             return
         }
         if kb.matches(keyData, TUIKeybinding.selectDown) {
+            selectionTouched = true
+            pendingSelectedPath = nil
             selectedIndex = min(filteredSessions.count - 1, selectedIndex + 1)
             selectedPath = filteredSessions[safe: selectedIndex]?.path
             return
         }
         if let index = getSelectPageIndex(keybindings: kb, data: keyData, selectedIndex: selectedIndex, itemCount: filteredSessions.count, pageSize: maxVisible) {
             guard !filteredSessions.isEmpty else { return }
+            selectionTouched = true
+            pendingSelectedPath = nil
             selectedIndex = index
             selectedPath = filteredSessions[safe: selectedIndex]?.path
             return
@@ -218,8 +243,20 @@ final class SessionList: Component, SystemCursorAware {
             return
         }
 
+        selectionTouched = true
+        pendingSelectedPath = nil
+        selectedPath = filteredSessions[safe: selectedIndex]?.path
+        let previousQuery = searchInput.getValue()
         searchInput.handleInput(keyData)
-        filterSessions(searchInput.getValue())
+        let query = searchInput.getValue()
+        guard query != previousQuery else { return }
+        filterSessions(query)
+        if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            selectedIndex = 0
+            selectedPath = nil
+            pendingSelectedPath = nil
+            selectionTouched = false
+        }
     }
 
     private func filterSessions(_ query: String) {
@@ -229,11 +266,7 @@ final class SessionList: Component, SystemCursorAware {
             searchCache[session.path] = (session.allMessagesText, session.allMessagesText.lowercased())
         }
         filteredSessions = filterSessionSearch(allSessions, query: query) { self.searchCache[$0.path]?.lower ?? $0.allMessagesText.lowercased() }
-        if let selectedPath, let index = filteredSessions.firstIndex(where: { $0.path == selectedPath }) {
-            selectedIndex = index
-        } else {
-            selectedIndex = selectedPath == nil ? 0 : min(selectedIndex, max(0, filteredSessions.count - 1))
-        }
+        selectedIndex = min(selectedIndex, max(0, filteredSessions.count - 1))
     }
 }
 
@@ -312,7 +345,7 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
                         self.currentLoadedCount = loaded
                         if self.scope == .current { self.header.setProgress(loaded: loaded, total: total) }
                         self.currentSessions = sessions
-                        if self.scope == .current { self.sessionList.setSessions(sessions, showCwd: false) }
+                        if self.scope == .current { self.sessionList.setSessions(sessions, showCwd: false, partial: true) }
                         self.requestRender()
                     }
                 }
@@ -342,7 +375,7 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
                 allLoadedCount = 0
                 header.setLoading(true)
                 header.setScope(.all)
-                sessionList.setSessions([], showCwd: true)
+                sessionList.setSessions([], showCwd: true, partial: true)
                 requestRender()
                 allGeneration += 1
                 let generation = allGeneration
@@ -356,7 +389,7 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
                                 self.allLoadedCount = loaded
                                 if self.scope == .all { self.header.setProgress(loaded: loaded, total: total) }
                                 self.allSessions = sessions
-                                if self.scope == .all { self.sessionList.setSessions(sessions, showCwd: true) }
+                                if self.scope == .all { self.sessionList.setSessions(sessions, showCwd: true, partial: true) }
                                 self.requestRender()
                             }
                         }
@@ -380,17 +413,16 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
                     }
                 }
             } else {
-                sessionList.setSessions(allSessions ?? [], showCwd: true)
+                sessionList.setSessions(allSessions ?? [], showCwd: true, partial: allLoading)
                 header.setScope(scope)
                 header.setLoading(allLoading)
             }
         } else {
             scope = .current
-            sessionList.setSessions(currentSessions ?? [], showCwd: false)
+            sessionList.setSessions(currentSessions ?? [], showCwd: false, partial: currentLoading || currentSessions == nil)
             header.setScope(scope)
             header.setLoading(currentLoading)
         }
-        sessionList.resetNavigation()
         requestRender()
     }
 

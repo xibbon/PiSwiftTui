@@ -287,8 +287,10 @@ public final class ModelSelectorComponent: Container, MouseFocusOwner, SystemCur
             return
         }
 
+        let previousQuery = searchInput.getValue()
         searchInput.handleInput(keyData)
-        filterModels(searchInput.getValue())
+        let query = searchInput.getValue()
+        if query != previousQuery { filterModels(query) }
     }
 
     private func updateScopeText() {

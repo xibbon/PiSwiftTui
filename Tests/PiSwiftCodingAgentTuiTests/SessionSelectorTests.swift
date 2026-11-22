@@ -315,6 +315,84 @@ private func makeSession(
     #expect(result.first?.id == "exact")
 }
 
+@Test("selects the best match after typing a query, even after scrolling") @MainActor
+func resumeQuerySelectsBestMatch() {
+    let sessions = [makeSession(id: "login", firstMessage: "fix login", allMessagesText: "fix login"), makeSession(id: "logout", firstMessage: "fix logout", allMessagesText: "fix logout"),
+        makeSession(id: "refactor"), makeSession(id: "docs"), makeSession(id: "tests")]
+    let list = SessionList(sessions: sessions, showCwd: false)
+    var selected = ""
+    list.onSelect = { selected = $0 }
+    for _ in 0..<4 { list.handleInput("\u{001B}[B") }
+    for character in "fix" { list.handleInput(String(character)) }
+    list.handleInput("\r")
+    #expect(selected == sessions[0].path)
+}
+
+@Test("keeps the selection when a cursor key leaves the query unchanged") @MainActor
+func resumeCursorKeepsBrowsedSelection() {
+    let sessions = [makeSession(id: "login", firstMessage: "fix login", allMessagesText: "fix login"), makeSession(id: "logout", firstMessage: "fix logout", allMessagesText: "fix logout")]
+    let list = SessionList(sessions: sessions, showCwd: false)
+    var selected = ""
+    list.onSelect = { selected = $0 }
+    for character in "fix" { list.handleInput(String(character)) }
+    list.handleInput("\u{001B}[B"); list.handleInput("\u{001B}[D"); list.handleInput("\r")
+    #expect(selected == sessions[1].path)
+}
+
+@Test("keeps the top row selected when sessions arrive after typing a query") @MainActor
+func resumeQueryFollowsBestPartialMatch() {
+    let original = [makeSession(id: "login", firstMessage: "fix login", allMessagesText: "fix login"), makeSession(id: "docs")]
+    let list = SessionList(sessions: original, showCwd: false)
+    var selected = ""
+    list.onSelect = { selected = $0 }
+    list.handleInput("\u{001B}[B")
+    for character in "fix" { list.handleInput(String(character)) }
+    let newer = makeSession(id: "newer", firstMessage: "fix newer", allMessagesText: "fix newer")
+    list.setSessions([newer] + original, showCwd: false)
+    list.handleInput("\r")
+    #expect(selected == newer.path)
+}
+
+@Test("keeps the next session selected when a progressive reload after delete starts with another session") @MainActor
+func resumeDeleteKeepsTargetAcrossPartialReload() {
+    let sessions = (1...5).map { makeSession(id: "s\($0)") }
+    let list = SessionList(sessions: sessions, showCwd: false)
+    var selected = ""
+    list.onSelect = { selected = $0 }
+    list.handleInput("\u{001B}[B")
+    list.setSessions([sessions[4]], showCwd: false, partial: true)
+    list.setSessions(Array(sessions.dropFirst()), showCwd: false)
+    list.handleInput("\r")
+    #expect(selected == sessions[1].path)
+}
+
+@Test("keeps the renamed session selected when the reload starts with another session") @MainActor
+func resumeRenameKeepsTargetAcrossPartialReload() {
+    let sessions = (1...5).map { makeSession(id: "s\($0)") }
+    let list = SessionList(sessions: sessions, showCwd: false)
+    var selected = ""
+    list.onSelect = { selected = $0 }
+    list.handleInput("\u{001B}[B"); list.handleInput("\u{001B}[B")
+    list.setSessions([sessions[4]], showCwd: false, partial: true)
+    list.setSessions(sessions, showCwd: false)
+    list.handleInput("\r")
+    #expect(selected == sessions[2].path)
+}
+
+@Test("navigation during a partial reload replaces the pending session path") @MainActor
+func resumeNavigationClearsPendingPath() {
+    let sessions = (1...3).map { makeSession(id: "s\($0)") }
+    let list = SessionList(sessions: sessions, showCwd: false)
+    var selected = ""
+    list.onSelect = { selected = $0 }
+    list.handleInput("\u{001B}[B")
+    list.setSessions([sessions[2]], showCwd: false, partial: true)
+    list.handleInput("\u{001B}[B")
+    list.setSessions(sessions, showCwd: false)
+    list.handleInput("\r")
+    #expect(selected == sessions[2].path)
+}
+
 // MARK: - formatSessionDate edge cases
 
 @Test func formatSessionDateAt59Minutes() {

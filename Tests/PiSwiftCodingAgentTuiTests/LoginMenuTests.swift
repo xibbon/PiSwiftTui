@@ -130,6 +130,30 @@ private func loginMenuRow(_ source: ProviderAuthStatus, oauth: Bool = false) -> 
     #expect(selected == "p9")
 }
 
+@Test("selects the best match after typing a query, even after scrolling") @MainActor
+func oauthQuerySelectsBestMatch() {
+    let names = ["Anthropic", "Google", "Groq", "Mistral", "OpenAI", "OpenCode Go", "OpenCode Zen", "xAI"]
+    let rows = names.map { AuthSelectorProvider(id: $0.lowercased().replacingOccurrences(of: " ", with: "-"), name: $0, authType: .apiKey) }
+    var selected = ""
+    let selector = OAuthSelectorComponent(mode: .login, providers: rows, onSelect: { id, _ in selected = id }, onCancel: {})
+    for _ in 0..<5 { selector.handleInput("\u{001B}[B") }
+    for character in "openai" { selector.handleInput(String(character)) }
+    selector.handleInput("\r")
+    #expect(selected == "openai")
+}
+
+@Test("keeps the selection when a cursor key leaves the query unchanged") @MainActor
+func oauthCursorKeepsBrowsedSelection() {
+    let names = ["OpenAI", "OpenCode Go", "OpenCode Zen"]
+    let rows = names.map { AuthSelectorProvider(id: $0.lowercased().replacingOccurrences(of: " ", with: "-"), name: $0, authType: .apiKey) }
+    var selected = ""
+    let selector = OAuthSelectorComponent(mode: .logout, providers: rows, onSelect: { id, _ in selected = id }, onCancel: {})
+    for character in "open" { selector.handleInput(String(character)) }
+    selector.handleInput("\u{001B}[B"); selector.handleInput("\u{001B}[B")
+    selector.handleInput("\u{001B}[D"); selector.handleInput("\u{001B}[H"); selector.handleInput("\r")
+    #expect(selected == "opencode-zen")
+}
+
 @Test @MainActor func loginSelectorEmptyMessagesAndTyping() {
     let empty = OAuthSelectorComponent(mode: .login, providers: [], onSelect: { _, _ in }, onCancel: {})
     #expect(loginMenuPlain(empty.render(width: 120).joined(separator: "\n")).contains("No providers available"))
