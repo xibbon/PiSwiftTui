@@ -18,16 +18,19 @@ private final class TerminalBackendFailure: Error, Sendable, LocalizedError {
 }
 
 private final class TerminalTestSource: DurableHostViewSource {
-    private let view: Mutex<DurableView>
+    private let view: Mutex<DurableHostView>
     init() {
-        view = Mutex(.init(session: .init(id: "terminal", directory: "/tmp/terminal", cwd: "/tmp"),
-            conversation: .init(conversation: .init(id: rootConversationID), entries: [], docs: [:]),
+        let conversation = ConversationRecord(id: rootConversationID)
+        let legacy = DurableView(session: .init(id: "terminal", directory: "/tmp/terminal", cwd: "/tmp"),
+            conversation: .init(conversation: conversation, entries: [], docs: [:]),
             conversations: [.init(id: rootConversationID, label: "main")],
-            models: [.init(provider: "fake", modelId: "test", name: "Test", contextWindow: 1000)]))
+            models: [.init(provider: "fake", modelId: "test", name: "Test", contextWindow: 1000)])
+        view = Mutex(DurableHostView(legacy: legacy,
+            transcript: .init(conversation: conversation, docs: [:], items: []), mode: .write))
     }
-    // v1.5.2 D11: The source supplies the host snapshot.
-    func hostCurrent() -> DurableHostView { d11HostView(current()) }
-    func current() -> DurableView { view.withLock { $0 } }
+    func hostCurrent() -> DurableHostView { view.withLock { $0 } }
+    // DurableHostViewSource still inherits this deprecated requirement.
+    func current() -> DurableView { durableLegacyShell(hostCurrent()) }
     func subscribe(_ listener: @escaping @Sendable () -> Void) -> DurableViewSubscription {
         DurableViewSubscription {}
     }
@@ -35,11 +38,10 @@ private final class TerminalTestSource: DurableHostViewSource {
     func fail() { terminate(.failed(message: "First cause")) }
     func terminate(_ terminal: DurableSessionTerminal) {
         view.withLock { current in
-            // v1.5.2 D11: This source has an empty transcript; do not read the legacy conversation.
-            current = .init(session: current.session,
-                conversation: .init(conversation: .init(id: rootConversationID), entries: [], docs: [:]),
-                conversations: current.conversations, models: current.models,
-                terminal: terminal)
+            let legacy = DurableView(session: current.session,
+                conversation: .init(conversation: current.transcript.conversation, entries: [], docs: current.transcript.docs),
+                conversations: current.conversations, models: current.models, terminal: terminal)
+            current = DurableHostView(legacy: legacy, transcript: current.transcript, mode: current.openMode)
         }
     }
 }

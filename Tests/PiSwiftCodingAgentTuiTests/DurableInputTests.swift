@@ -10,22 +10,22 @@ import Testing
 
 private final class DurableInputSource: DurableHostViewSource {
     private struct State {
-        var view: DurableView
+        var view: DurableHostView
         var listener: (@Sendable () -> Void)?
         var cancelled = false
     }
     private let state: Mutex<State>
     private let queue = DispatchQueue(label: "durable-input-test")
-    init(_ view: DurableView) { state = Mutex(State(view: view)) }
-    // v1.5.2 D11: The source supplies the host snapshot.
-    func hostCurrent() -> DurableHostView { d11HostView(current()) }
-    func current() -> DurableView { state.withLock { $0.view } }
+    init(_ view: DurableHostView) { state = Mutex(State(view: view)) }
+    func hostCurrent() -> DurableHostView { state.withLock { $0.view } }
+    // DurableHostViewSource still inherits this deprecated requirement.
+    func current() -> DurableView { durableLegacyShell(hostCurrent()) }
     func subscribe(_ listener: @escaping @Sendable () -> Void) -> DurableViewSubscription {
         state.withLock { $0.listener = listener }
         return DurableViewSubscription { [self] in state.withLock { $0.listener = nil; $0.cancelled = true } }
     }
     var cancelled: Bool { state.withLock { $0.cancelled } }
-    func update(_ view: DurableView) async {
+    func update(_ view: DurableHostView) async {
         state.withLock { $0.view = view }
         await withCheckedContinuation { continuation in
             queue.async { [self] in
@@ -84,15 +84,18 @@ private final class DurableLifecycleTerminal: Terminal {
 
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1)))
 struct DurableInputTests {
-    private func view(notices: [Notice] = []) throws -> DurableView {
+    private func view(notices: [Notice] = []) throws -> DurableHostView {
         let child = try ConversationID(9)
-        return DurableView(session: .init(id: "input", directory: "/tmp/durable-input", cwd: "/tmp"),
-            conversation: .init(conversation: .init(id: rootConversationID), entries: [],
-                docs: ["pi.agent": ["model": ["provider": "fake", "modelId": "current"]],
-                       "pi.live": ["run": ["taskId": 2, "inputs": []]]]),
+        let conversation = ConversationRecord(id: rootConversationID)
+        let docs: [String: JSONObject] = ["pi.agent": ["model": ["provider": "fake", "modelId": "current"]],
+            "pi.live": ["run": ["taskId": 2, "inputs": []]]]
+        let legacy = DurableView(session: .init(id: "input", directory: "/tmp/durable-input", cwd: "/tmp"),
+            conversation: .init(conversation: conversation, entries: [], docs: docs),
             conversations: [.init(id: rootConversationID, label: "main"), .init(id: child, label: "subagent 9", title: "Child task")],
             models: [.init(provider: "fake", modelId: "other", name: "Other", contextWindow: 1000),
                      .init(provider: "fake", modelId: "current", name: "Current", contextWindow: 1000)], notices: notices)
+        return DurableHostView(legacy: legacy,
+            transcript: .init(conversation: conversation, docs: docs, items: []), mode: .write)
     }
     private func session(_ source: DurableInputSource, _ controller: RecordingDurableController,
                          exit: @escaping () -> Void = {}) -> DurableTuiSession {
@@ -212,7 +215,7 @@ struct DurableInputTests {
         defer { session.stop() }
         #expect(session.tui.ui.mode == .altScreen)
         for index in 0..<30 { session.tui.chat.addChild(Text("message \(index)", paddingX: 0, paddingY: 0)) }
-        session.tui.apply(source.current())
+        session.tui.apply(source.hostCurrent())
         let frame = renderLayoutFrame(root: session.tui.layoutRoot, width: 100, height: 14, requestRender: {})
         let text = frame.lines.map(stripTerminalSequences).joined(separator: "\n")
         #expect(frame.primaryScrollView === session.tui.transcript)
@@ -253,6 +256,13 @@ func d11HostView(_ legacy: DurableView) -> DurableHostView {
         conversation: saved.conversation.conversation,
         docs: saved.conversation.docs,
         items: saved.conversation.entries.map(TranscriptItem.entry)), mode: .write)
+}
+
+func durableLegacyShell(_ host: DurableHostView) -> DurableView {
+    DurableView(session: host.session,
+        conversation: .init(conversation: host.transcript.conversation, entries: [], docs: host.transcript.docs),
+        conversations: host.conversations, models: host.models, notices: host.notices,
+        terminal: host.terminal)
 }
 
 @MainActor extension DurableTui {

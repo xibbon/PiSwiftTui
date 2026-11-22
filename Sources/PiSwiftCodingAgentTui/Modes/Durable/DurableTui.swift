@@ -46,12 +46,14 @@ final class DurableTui {
     private var completedCalls: Set<[UInt8]> = []
     private var unclaimedLiveCalls: Set<[UInt8]> = []
     private var liveParents: [[UInt8]: DurableNestedToolParent] = [:]
+    private var parkedMarkers: [String: Text] = [:]
     private var conversationId: ConversationID?
     private(set) var summaries: [CompactionComponent] = []
     private(set) var expanded = false
     private var rowComponents: [DurableTranscriptRow.ID: Container] = [:]
     private var rowItems: [DurableTranscriptRow.ID: TranscriptItem] = [:]
     private var rowOrder: [DurableTranscriptRow.ID] = []
+    private var pendingReviewAnswer: EntryID?
     private var rowTarget: Container?
     private(set) var rowConstructionCount = 0
     private var streaming: AssistantMessageComponent?
@@ -132,6 +134,7 @@ final class DurableTui {
         rowComponents.removeAll()
         rowItems.removeAll()
         rowOrder.removeAll()
+        pendingReviewAnswer = nil
         chat.addChild(liveContent)
         conversationId = nil
         streaming = nil
@@ -156,6 +159,7 @@ final class DurableTui {
         completedCalls.removeAll()
         unclaimedLiveCalls.removeAll()
         liveParents.removeAll()
+        parkedMarkers.removeAll()
     }
     func mount(_ component: any Component) {
         editorContainer.clear()
@@ -179,14 +183,15 @@ final class DurableTui {
             rowComponents.removeAll()
             rowItems.removeAll()
             rowOrder.removeAll()
+            pendingReviewAnswer = nil
             streaming = nil
             rebuilt = true
         }
-        syncTranscript(view.rows)
-        syncLive(view.live)
+        syncTranscript(view.rows, pendingReview: view.pendingReview)
+        syncLive(view.live, parkedTools: view.parkedTools)
         syncStatus(view)
         syncTasks(view.tasks, outcomes: view.outcomes)
-        syncQueue(view.inbox, runActive: view.live.run != nil)
+        syncQueue(view.inbox, keptInputs: view.keptInputs, runActive: view.live.run != nil)
         if let ending = view.ending {
             let card = Box(paddingX: 1, paddingY: 0, bgFn: { theme.bg(.customMessageBg, $0) })
             card.addChild(Text(theme.fg(.warning, theme.bold(ending.text)), paddingX: 0, paddingY: 0))
@@ -225,7 +230,13 @@ final class DurableTui {
         ui.requestRender()
     }
 
-    private func syncLive(_ live: LiveState) {
+    private func syncLive(_ live: LiveState, parkedTools: [DurableParkedTool]) {
+        let parkedIDs = Set(parkedTools.map(\.slot.callId))
+        let previouslyParked = Set(parkedMarkers.keys)
+        for (id, marker) in Array(parkedMarkers) where !parkedIDs.contains(id) {
+            liveContent.removeChild(marker)
+            parkedMarkers.removeValue(forKey: id)
+        }
         let message = durableAssistant(live.generation?.message)
         if message == nil, let partial = streaming {
             liveContent.removeChild(partial)
@@ -242,11 +253,24 @@ final class DurableTui {
             let component = tool(slot.name, callId: slot.callId)
             if needsAssistant { unclaimedLiveCalls.insert(callId) }
             component.setArgsComplete()
+            if let parked = parkedTools.first(where: { $0.slot.callId == slot.callId }) {
+                component.markExecutionStarted()
+                component.updateResult(ToolResultMessage(toolCallId: slot.callId, toolName: slot.name,
+                    content: [.text(TextContent(text: parkedToolText(parked)))], isError: false), isPartial: true)
+                if let marker = parkedMarkers[slot.callId] {
+                    marker.setText(theme.fg(.warning, parkedToolText(parked)))
+                } else {
+                    let marker = Text(theme.fg(.warning, parkedToolText(parked)), paddingX: 1, paddingY: 0)
+                    liveContent.addChild(marker)
+                    parkedMarkers[slot.callId] = marker
+                }
+                continue
+            }
             guard slot.status == .running else { continue }
             component.markExecutionStarted()
             let child = slot.details?.objectValue?["conversationId"]?.numberValue
             let output = slot.output ?? child.map { "Subagent \(Int($0)) is working. /agents switches to it." }
-            if output != nil || slot.name == "codemode" {
+            if output != nil || slot.name == "codemode" || previouslyParked.contains(slot.callId) {
                 component.updateResult(ToolResultMessage(toolCallId: slot.callId, toolName: slot.name,
                     content: output.map { [.text(TextContent(text: $0))] } ?? [],
                     details: slot.details.flatMap { try? AnyCodable(foundationJSON(from: $0)) }, isError: false), isPartial: true)
@@ -283,12 +307,13 @@ final class DurableTui {
             tasks.addChild(Text(theme.fg(.muted, "\(outcome.kind) #\(outcome.id.rawValue): \(outcome.outcome)"), paddingX: 1, paddingY: 0))
         }
     }
-    private func syncQueue(_ inbox: InboxState, runActive: Bool) {
+    private func syncQueue(_ inbox: InboxState, keptInputs: [InboxItem], runActive: Bool) {
         queue.clear()
         let items = inbox.items
         if !runActive, items.contains(where: { $0.mode != .write }) {
             queue.addChild(Text(theme.fg(.muted, "Queued inputs (no active run):"), paddingX: 1, paddingY: 0))
         }
+        let kept = Set(keptInputs.map(\.id))
         for item in items {
             let text: String
             if let entry = item.entry {
@@ -296,13 +321,18 @@ final class DurableTui {
             } else if let entry = item.inputEntry {
                 text = "<\(entry.kind)> \(userText(item.content))" + (entry.data.map { " · \(shortData($0))" } ?? "")
             } else { text = userText(item.content) }
-            queue.addChild(TruncatedText(theme.fg(.muted, "[\(item.mode.rawValue)] \(text)"), paddingX: 1, paddingY: 0))
+            let marker = kept.contains(item.id) || item.onAbort == .keep ? " · kept after abort" : ""
+            queue.addChild(TruncatedText(theme.fg(.muted, "[\(item.mode.rawValue)] \(text)\(marker)"), paddingX: 1, paddingY: 0))
         }
     }
     private func syncStatus(_ view: DurableHostView) {
         status.clear()
         var text = ""
         if terminalState == nil {
+            if let review = view.pendingReview {
+                let tasks = review.tasks.map { "#\($0.rawValue)" }.joined(separator: ", ")
+                status.addChild(Text(theme.fg(.warning, "Answer #\(review.answer.rawValue) pending review · task \(tasks)"), paddingX: 1, paddingY: 0))
+            }
             for task in view.sleepingTasks {
                 let time = Date(timeIntervalSince1970: task.until / 1000).ISO8601Format()
                 status.addChild(Text(theme.fg(.muted, "\(task.kind) #\(task.id.rawValue): waiting until \(time) (\(task.phase))"), paddingX: 1, paddingY: 0))
@@ -312,6 +342,9 @@ final class DurableTui {
                 let keys = task.signals.map { "\($0.signal)/\($0.key)" }.joined(separator: ", ")
                 let deadline = task.until.map { " or until " + Date(timeIntervalSince1970: $0 / 1000).ISO8601Format() } ?? ""
                 status.addChild(Text(theme.fg(.muted, "\(task.kind) #\(task.id.rawValue): waiting for \(keys)\(deadline) (\(task.phase))"), paddingX: 1, paddingY: 0))
+            }
+            for parked in view.parkedTools {
+                status.addChild(Text(theme.fg(.muted, parkedToolText(parked)), paddingX: 1, paddingY: 0))
             }
         }
         let canProgress = terminalState == nil && view.activity == .progressing
@@ -323,6 +356,7 @@ final class DurableTui {
             else if let compaction = live.compactions?.first {
                 text = compaction.retry != nil ? "Retrying \(compaction.reason.rawValue) compaction (attempt \(compaction.attempt + 1))..." : "Compacting (\(compaction.reason.rawValue))..."
             } else if let tool = live.tools?.first(where: { $0.status == .running }) { text = "Running \(tool.name)... (esc to abort)" }
+            else if let parked = view.parkedTools.first { text = parkedToolText(parked) }
             else if let count = live.run?.afterRun?.tasks?.count, count > 0 { text = "Finishing \(count) after-run tasks... (esc to abort)" }
             else if live.run != nil { text = "Working... (esc to abort)" }
         }
@@ -364,7 +398,9 @@ final class DurableTui {
         footerHints.setText(theme.fg(label == "main" ? .dim : .accent, label) + theme.fg(.dim,
             " · \(model) · thinking:\(agent.thinkingLevel?.rawValue ?? "off") (\(keyText(.cycleThinkingLevel))) · \(keyText(.selectModel)) or /model · /agents · /compact · /tasks · /continue · /earlier · /refresh · /abort <id> · \(keyText(.followUp)) follow-up · \(keyText(.clear)) exit"))
     }
-    private func syncTranscript(_ rows: [DurableTranscriptRow]) {
+    private func syncTranscript(_ rows: [DurableTranscriptRow], pendingReview: LiveYield?) {
+        let previousReview = pendingReviewAnswer
+        pendingReviewAnswer = pendingReview?.answer
         let ids = rows.map(\.id)
         let held = Set(ids)
         for id in rowComponents.keys where !held.contains(id) {
@@ -372,7 +408,9 @@ final class DurableTui {
             rowItems.removeValue(forKey: id)
         }
         var changed = ids != rowOrder
-        for row in rows where rowItems[row.id] != row.item {
+        for row in rows where rowItems[row.id] != row.item ||
+            (previousReview != pendingReviewAnswer && rowEntryID(row) == previousReview) ||
+            (previousReview != pendingReviewAnswer && rowEntryID(row) == pendingReviewAnswer) {
             let container = Container()
             rowTarget = container
             switch row.item {
@@ -399,6 +437,27 @@ final class DurableTui {
             rebuilt = true
         }
     }
+    private func rowEntryID(_ row: DurableTranscriptRow) -> EntryID? {
+        if case .entry(let entry) = row.item { return entry.id }
+        return nil
+    }
+
+    private func parkedToolText(_ parked: DurableParkedTool) -> String {
+        var parts = [parked.slot.status == .waiting ? "Waiting" : "Sleeping"]
+        parts.append(parked.slot.name)
+        if parked.isGated { parts.append("· waiting for approval") }
+        if !parked.signals.isEmpty {
+            parts.append("· signal " + parked.signals.map { "\($0.signal)/\($0.key)" }.joined(separator: ", "))
+        }
+        if !parked.waitingOn.isEmpty {
+            let policy = parked.waitingPolicy.map { " (\($0.rawValue))" } ?? ""
+            parts.append("· tasks " + parked.waitingOn.map { "#\($0.rawValue)" }.joined(separator: ", ") + policy)
+        }
+        if let until = parked.until {
+            parts.append("· until " + Date(timeIntervalSince1970: until / 1000).ISO8601Format())
+        }
+        return parts.joined(separator: " ")
+    }
     private func addEntry(_ entry: EntryRecord) {
         let message = durableMessage(entry.model?.first)
         switch (entry.kind, message) {
@@ -411,6 +470,9 @@ final class DurableTui {
             streaming = nil
             component.setStreaming(false)
             component.updateContent(message)
+            if entry.id == pendingReviewAnswer {
+                rowTarget?.addChild(Text(theme.fg(.warning, "[Pending review]"), paddingX: 1, paddingY: 0))
+            }
             let ran = message.stopReason == .toolUse
             for case .toolCall(let call) in message.content {
                 let streamed = streamingCalls.contains(call.id)

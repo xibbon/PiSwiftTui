@@ -74,8 +74,15 @@ final class DurableNestedTools {
             card.updateArgs(arguments)
             card.setArgsComplete()
             card.setExpanded(expanded)
-            if slot.status == .running { card.markExecutionStarted() }
-            let output = slot.status == .done ? "" : slot.output ?? ""
+            if slot.status == .running || slot.status == .sleeping || slot.status == .waiting {
+                card.markExecutionStarted()
+            }
+            let output = switch slot.status {
+            case .sleeping: "Sleeping"
+            case .waiting: "Waiting for child tasks"
+            case .done: ""
+            case .pending, .running: slot.output ?? ""
+            }
             card.updateResult(ToolResultMessage(toolCallId: slot.callId, toolName: slot.name,
                 content: output.isEmpty ? [] : [.text(TextContent(text: output))],
                 details: slot.status == .done ? nil : slot.details.flatMap { try? AnyCodable(foundationJSON(from: $0)) },

@@ -50,6 +50,22 @@ struct DurableNestedToolTests {
             .replacingOccurrences(of: "\u{001B}\\[[0-9;]*[A-Za-z]", with: "", options: .regularExpression)
     }
 
+    @Test func parkedNestedSlotsAndLifetimeDurationRender() throws {
+        let tui = makeTui(); defer { tui.stop() }
+        let sleeping = try slot(11, call: "sleep", status: .sleeping)
+        let waiting = try slot(12, call: "wait", status: .waiting)
+        tui.apply(d11HostView(try view(LiveState(nestedTools: [sleeping, waiting]))))
+        let parked = text(tui.nestedTools.container)
+        #expect(parked.contains("#11 · sleeping"))
+        #expect(parked.contains("#12 · waiting"))
+        #expect(!parked.contains("Failed"))
+        var done = sleeping
+        done.status = .done
+        done.summary = NestedToolSummary(isError: false, durationMs: 2500)
+        tui.apply(d11HostView(try view(LiveState(nestedTools: [done]))))
+        #expect(text(tui.nestedTools.container).contains("Done · 2500 ms"))
+    }
+
     @Test func parentsUseTaskIdentityWhenCallIDsAreEqual() throws {
         let tui = makeTui(); defer { tui.stop() }
         let first = try slot(11, parent: 10, call: "same", parentCall: "same/parent")

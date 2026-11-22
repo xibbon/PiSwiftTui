@@ -45,14 +45,18 @@ private final class DurableRenderTerminal: Terminal {
     }
 
     private func view(_ entries: [EntryRecord] = [], docs: [String: JSONObject] = [:], graph: TaskGraph? = nil,
-                      notices: [Notice] = []) -> DurableView {
-        DurableView(session: .init(id: "test", directory: "/tmp/session", cwd: "/tmp"),
-                    conversation: .init(conversation: .init(id: rootConversationID), entries: entries, docs: docs),
+                      notices: [Notice] = [], terminal: DurableSessionTerminal? = nil) -> DurableHostView {
+        let conversation = ConversationRecord(id: rootConversationID)
+        let legacy = DurableView(session: .init(id: "test", directory: "/tmp/session", cwd: "/tmp"),
+                    conversation: .init(conversation: conversation, entries: [], docs: docs),
                     conversations: [.init(id: rootConversationID, label: "root")],
                     models: [.init(provider: "openai", modelId: "test", name: "Test", contextWindow: 1000)],
-                    notices: notices, tasks: graph,
+                    notices: notices, tasks: graph, terminal: terminal,
                     // v1.5.2 D11: Host activity is explicit, including compaction-only work.
                     activity: docs["pi.live"].map { $0["run"] != nil || $0["compactions"] != nil || $0["tools"] != nil ? .progressing : .idle } ?? .idle)
+        return DurableHostView(legacy: legacy,
+            transcript: .init(conversation: conversation, docs: docs, items: entries.map(TranscriptItem.entry)),
+            mode: .write)
     }
 
     private func text(_ component: any Component) -> String {
@@ -182,11 +186,8 @@ private final class DurableRenderTerminal: Terminal {
 
     @Test func terminalFailureKeepsFirstCauseAndShowsItOnce() {
         let tui = makeTui(); defer { tui.stop() }
-        func failed(_ message: String) -> DurableView {
-            let value = view(notices: [.init(id: 1, level: .error, message: message)])
-            return DurableView(session: value.session, conversation: .init(conversation: d11HostView(value).transcript.conversation, entries: [], docs: d11HostView(value).transcript.docs),
-                conversations: value.conversations, models: value.models, notices: value.notices,
-                terminal: .failed(message: message))
+        func failed(_ message: String) -> DurableHostView {
+            view(notices: [.init(id: 1, level: .error, message: message)], terminal: .failed(message: message))
         }
         tui.apply(failed("Storage commit failed"))
         tui.apply(failed("Storage commit failed"))
@@ -218,8 +219,7 @@ private final class DurableRenderTerminal: Terminal {
         tui.apply(updated)
         #expect(frame().contains("Queued custom input"))
         #expect(frame().contains("Summary failed"))
-        tui.apply(DurableView(session: updated.session, conversation: .init(conversation: d11HostView(updated).transcript.conversation, entries: [], docs: d11HostView(updated).transcript.docs),
-            conversations: updated.conversations, models: updated.models, terminal: .failed(message: "Storage failed")))
+        tui.apply(view(docs: updated.transcript.docs, terminal: .failed(message: "Storage failed")))
         #expect(frame().contains("Session failed: Storage failed"))
     }
 
@@ -471,7 +471,7 @@ extension DurableRenderingTests {
     private func workView(docs: [String: JSONObject] = [:], graph: TaskGraph? = nil,
                           blocked: [DurableBlockedTask] = [], sleeping: [DurableSleepingTask] = [],
                           activity: DurableActivity = .idle, inputs: [InboxItem] = [],
-                          notices: [Notice] = [], terminal: DurableSessionTerminal? = nil) -> DurableView {
+                          notices: [Notice] = [], terminal: DurableSessionTerminal? = nil) -> DurableHostView {
         // v1.5.2 D11: Queued input now belongs to the typed inbox document.
         var documents = docs
         if !inputs.isEmpty {
@@ -480,10 +480,12 @@ extension DurableRenderingTests {
             documents["pi.inbox"] = try? JSONValue(encoding: InboxState(items: inputs.filter { !ids.contains($0.id) } + saved)).objectValue
         }
         let base = view(docs: documents, graph: graph, notices: notices)
-        return DurableView(session: base.session, conversation: .init(conversation: d11HostView(base).transcript.conversation, entries: [], docs: d11HostView(base).transcript.docs),
+        let legacy = DurableView(session: base.session,
+            conversation: .init(conversation: base.transcript.conversation, entries: [], docs: base.transcript.docs),
             conversations: base.conversations, models: base.models, notices: notices, tasks: graph,
             terminal: terminal, blockedTasks: blocked, sleepingTasks: sleeping,
             activity: activity, queuedInputs: inputs)
+        return DurableHostView(legacy: legacy, transcript: base.transcript, mode: .write)
     }
 
     // v1.5.2 D11: Ended outcomes replace restart-limit parking and retry actions.
@@ -492,8 +494,8 @@ extension DurableRenderingTests {
         let base = workView()
         let outcome = DurableTaskOutcome(id: try TaskID(2), kind: "pi.tool",
             conversationId: rootConversationID, outcome: .orphaned(reason: "Saved task cannot resume"))
-        let snapshot = DurableHostView(legacy: base,
-            transcript: TranscriptView(conversation: d11HostView(base).transcript.conversation, docs: [:], items: []),
+        let snapshot = DurableHostView(legacy: durableLegacyShell(base),
+            transcript: TranscriptView(conversation: base.transcript.conversation, docs: [:], items: []),
             mode: .write, outcomes: [outcome])
         tui.apply(snapshot)
         let rendered = text(tui.tasks) + text(tui.status) + text(tui.notices)

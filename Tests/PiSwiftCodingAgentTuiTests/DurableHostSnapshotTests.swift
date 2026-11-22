@@ -16,6 +16,7 @@ struct DurableHostSnapshotTests {
     private func snapshot(items: [TranscriptItem] = [], docs: [String: JSONObject] = [:],
                           notices: [Notice] = [], mode: DurableOpenMode = .write,
                           activity: DurableActivity = .idle,
+                          graph: TaskGraph? = nil,
                           conversation: ConversationRecord = .init(id: rootConversationID)) -> DurableHostView {
         let legacy = DurableView(session: .init(id: "host", directory: "/tmp/host", cwd: "/tmp"),
             conversation: .init(conversation: conversation, entries: [], docs: docs),
@@ -23,7 +24,103 @@ struct DurableHostSnapshotTests {
                             .init(id: conversation.id, label: "shown")], models: [], notices: notices,
             activity: activity)
         return DurableHostView(legacy: legacy,
-            transcript: .init(conversation: conversation, docs: docs, items: items), mode: mode)
+            transcript: .init(conversation: conversation, docs: docs, items: items), mode: mode, graph: graph)
+    }
+
+    private func graphNode(_ id: Int64, state: JSONObject) throws -> TaskGraphNode {
+        try JSONValue.object(["id": .number(Double(id)), "kind": "pi.tool", "conversationId": 1,
+            "background": false, "abortRequested": false, "state": .object(state), "conversations": []])
+            .decode(TaskGraphNode.self)
+    }
+
+    private func lines(_ component: any Component, width: Int = 200) -> [String] {
+        toolTestText(component, width: width).split(separator: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    @Test func sleepingAndWaitingToolCardsShowWakeConditions() throws {
+        let tui = tui(); defer { tui.stop() }
+        let graph = TaskGraph(tasks: [
+            "7": try graphNode(7, state: ["status": "sleeping", "phase": "execute", "until": 1_700_000_000_000,
+                "signals": [["signal": "webhook", "key": "job-42"]]]),
+            "8": try graphNode(8, state: ["status": "waiting", "phase": "execute", "on": [9, 10], "policy": "allSettled"])
+        ])
+        let view = snapshot(docs: ["pi.live": ["tools": [
+            ["callId": "sleep", "name": "read", "taskId": 7, "status": "sleeping"],
+            ["callId": "wait", "name": "subagent", "taskId": 8, "status": "waiting"]
+        ]]], activity: .sleeping, graph: graph)
+        tui.apply(view)
+        #expect(view.parkedTools.map(\.slot.callId) == ["sleep", "wait"])
+        let rendered = lines(tui.chat)
+        #expect(rendered.contains("Sleeping read · signal webhook/job-42 · until 2023-11-14T22:13:20Z"))
+        #expect(rendered.contains("Waiting subagent · tasks #9, #10 (allSettled)"))
+        #expect(lines(tui.status).contains("Sleeping read · signal webhook/job-42 · until 2023-11-14T22:13:20Z"))
+        #expect(tui.indicator == nil)
+        #expect(!rendered.contains("Failed"))
+        tui.apply(snapshot(docs: ["pi.live": ["tools": [
+            ["callId": "sleep", "name": "read", "taskId": 7, "status": "running"]
+        ]]], activity: .progressing))
+        #expect(!toolTestText(tui.chat, width: 200).contains("signal webhook/job-42"))
+    }
+
+    @Test func gatedCallShowsApprovalAndDeadline() throws {
+        let tui = tui(); defer { tui.stop() }
+        let graph = TaskGraph(tasks: ["7": try graphNode(7, state: ["status": "sleeping", "phase": "call",
+            "until": 1_700_000_000_000, "signals": [["signal": "approval", "key": "call-7"]]])])
+        let view = snapshot(docs: ["pi.live": ["tools": [
+            ["callId": "gate", "name": "bash", "taskId": 7, "status": "sleeping"]
+        ]]], activity: .progressing, graph: graph)
+        tui.apply(view)
+        #expect(view.parkedTools.first?.isGated == true)
+        #expect(lines(tui.chat).contains(
+            "Sleeping bash · waiting for approval · signal approval/call-7 · until 2023-11-14T22:13:20Z"))
+    }
+
+    @Test func pendingReviewMarksOnlyTheCurrentAnswer() throws {
+        let tui = tui(); defer { tui.stop() }
+        let answer = EntryRecord(id: try EntryID(12), conversationId: rootConversationID, kind: "pi.assistant",
+            model: [["role": "assistant", "content": [["type": "text", "text": "Draft answer"]],
+                "api": "openai-responses", "provider": "openai", "model": "test", "timestamp": 1,
+                "stopReason": "stop", "usage": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+                    "totalTokens": 0, "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0]]]])
+        let pending = snapshot(items: [.entry(answer)], docs: ["pi.live": ["run": ["taskId": 2,
+            "inputs": [], "yield": ["answer": 12, "tasks": [21]]]]], activity: .progressing)
+        tui.apply(pending)
+        #expect(lines(tui.chat).contains("[Pending review]"))
+        #expect(lines(tui.status).contains("Answer #12 pending review · task #21"))
+        tui.editor.handleInput("Next")
+        #expect(tui.editor.getText() == "Next")
+        tui.apply(snapshot(items: [.entry(answer)]))
+        #expect(!toolTestText(tui.chat).contains("[Pending review]"))
+        #expect(!toolTestText(tui.status).contains("pending review"))
+    }
+
+    @Test func keptInputsKeepTheirQueueOrder() throws {
+        let tui = tui(); defer { tui.stop() }
+        let view = snapshot(docs: ["pi.inbox": ["items": [
+            ["id": 3, "mode": "followUp", "content": "First", "onAbort": "keep"],
+            ["id": 4, "mode": "steer", "content": "Second"],
+            ["id": 5, "mode": "followUp", "content": "Third", "onAbort": "keep"]]]])
+        tui.apply(view)
+        #expect(view.keptInputs.map(\.id.rawValue) == [3, 5])
+        #expect(lines(tui.queue) == ["Queued inputs (no active run):", "[followUp] First · kept after abort",
+            "[steer] Second", "[followUp] Third · kept after abort"])
+    }
+
+    @Test func settledToolShowsDurationAcrossPark() throws {
+        let tui = tui(); defer { tui.stop() }
+        tui.apply(snapshot(docs: ["pi.live": ["tools": [
+            ["callId": "parked-call", "name": "bash", "status": "sleeping"]
+        ]]], activity: .sleeping))
+        #expect(lines(tui.status).contains("Sleeping bash"))
+        let result = EntryRecord(id: try EntryID(3), conversationId: rootConversationID,
+            kind: "pi.tool-result", model: [["role": "toolResult", "toolCallId": "parked-call",
+                "toolName": "bash", "timestamp": 1, "content": [["type": "text", "text": "done"]],
+                "isError": false, "durationMs": 2500]])
+        let view = snapshot(items: [.entry(result)])
+        #expect(view.toolDurationMs["parked-call"] == 2500)
+        tui.apply(view)
+        #expect(lines(tui.chat).contains("Took 2.5s"))
     }
 
     @Test func forkSwitchUsesConversationRowIdentity() throws {

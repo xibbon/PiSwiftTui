@@ -7,12 +7,12 @@ import Testing
 @testable import PiSwiftCodingAgentTui
 
 private final class T2DurableSource: DurableHostViewSource {
-    private let view: Mutex<DurableView>
-    init(_ view: DurableView) { self.view = Mutex(view) }
-    // v1.5.2 D11: The source supplies the host snapshot.
-    func hostCurrent() -> DurableHostView { d11HostView(current()) }
-    func current() -> DurableView { view.withLock { $0 } }
-    func set(_ value: DurableView) { view.withLock { $0 = value } }
+    private let view: Mutex<DurableHostView>
+    init(_ view: DurableHostView) { self.view = Mutex(view) }
+    func hostCurrent() -> DurableHostView { view.withLock { $0 } }
+    // DurableHostViewSource still inherits this deprecated requirement.
+    func current() -> DurableView { durableLegacyShell(hostCurrent()) }
+    func set(_ value: DurableHostView) { view.withLock { $0 = value } }
     func subscribe(_ listener: @escaping @Sendable () -> Void) -> DurableViewSubscription {
         DurableViewSubscription {}
     }
@@ -42,7 +42,7 @@ private actor T2DurableController: DurableHostController {
 struct T2DurableControlTests {
     // v1.5.2 D11: Command fixtures use ordinary blocked tasks, not ended restart-limit work.
     private func view(blocked count: Int = 1, terminal: DurableSessionTerminal? = nil,
-                      ending: RunFailureReason? = nil) throws -> DurableView {
+                      ending: RunFailureReason? = nil) throws -> DurableHostView {
         let blocked = try (0..<count).map {
             DurableBlockedTask(id: try TaskID(Int64(7 + $0)), kind: "pi.tool", reason: .missingTask)
         }
@@ -51,10 +51,13 @@ struct T2DurableControlTests {
             let failure = RunFailure(taskId: try TaskID(2), inputs: [], reason: ending)
             docs["pi.live"] = ["runFailure": .object(try #require(JSONValue(encoding: failure).objectValue))]
         }
-        return DurableView(session: .init(id: "controls", directory: "/tmp/controls", cwd: "/tmp"),
-            conversation: .init(conversation: .init(id: rootConversationID), entries: [], docs: docs),
+        let conversation = ConversationRecord(id: rootConversationID)
+        let legacy = DurableView(session: .init(id: "controls", directory: "/tmp/controls", cwd: "/tmp"),
+            conversation: .init(conversation: conversation, entries: [], docs: docs),
             conversations: [], models: [], terminal: terminal, blockedTasks: blocked,
             activity: count == 0 ? .idle : .blocked)
+        return DurableHostView(legacy: legacy,
+            transcript: .init(conversation: conversation, docs: docs, items: []), mode: .write)
     }
 
     private func type(_ text: String, into session: DurableTuiSession) {
