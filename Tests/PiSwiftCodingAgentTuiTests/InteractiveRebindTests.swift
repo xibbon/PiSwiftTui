@@ -448,24 +448,16 @@ struct InteractiveRebindTests {
 
         await mode.handleReloadCommand()
         #expect(next.agent.state.tools.contains { $0.name == "read" })
-        let compactionSettled = AsyncStream<Void>.makeStream()
-        let stopWatchingCompaction = next.subscribe { event in
-            if case .agentSettled = event,
-               !next.isCompacting,
-               next.sessionManager.getEntries().contains(where: {
-                   if case .compaction = $0 { return true }
-                   return false
-               }) {
-                compactionSettled.continuation.yield(())
-            }
-        }
-        defer {
-            stopWatchingCompaction()
-            compactionSettled.continuation.finish()
-        }
+        // Manual compaction emits no agent_settled and no entry event at v1.7.0 (it clears its state and
+        // resolves the idle wait). Wait for the state the /tree step needs: the entry is stored and
+        // compaction has ended. The test's time limit is the watchdog; the wait is not the property.
         await mode.handleEditorSubmit("/compact")
-        var settledEvents = compactionSettled.stream.makeAsyncIterator()
-        #expect(await settledEvents.next() != nil)
+        while next.isCompacting || !next.sessionManager.getEntries().contains(where: {
+            if case .compaction = $0 { return true }
+            return false
+        }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(!next.isCompacting)
         #expect(next.sessionManager.getEntries().contains {
             if case .compaction = $0 { return true }
