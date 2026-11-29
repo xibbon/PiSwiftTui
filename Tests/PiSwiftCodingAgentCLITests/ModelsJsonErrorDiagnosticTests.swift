@@ -70,7 +70,7 @@ private func runWithInvalidModelsJson(_ arguments: [String], input: String = "")
 }
 
 // v1.7.0 models-json-error-diagnostic.test.ts: stderr once in print, JSON, RPC, and --list-models.
-@Suite("models.json error diagnostic", .serialized)
+@Suite("models.json error diagnostic")
 struct ModelsJsonErrorDiagnosticTests {
     // v1.7.0 main.ts:969-1011: interactive mode keeps warnings in its display.
     @Test func interactiveModeReceivesOneWarning() throws {

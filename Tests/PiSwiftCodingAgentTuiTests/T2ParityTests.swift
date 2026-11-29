@@ -41,8 +41,26 @@ struct T2ParityTests {
     private actor LoadState {
         var started = false
         var cancelled = false
-        func markStarted() { started = true }
-        func markCancelled() { cancelled = true }
+        private let startEvents = AsyncStream<Void>.makeStream()
+        private let cancelEvents = AsyncStream<Void>.makeStream()
+        func markStarted() {
+            started = true
+            startEvents.continuation.yield(())
+        }
+        func markCancelled() {
+            cancelled = true
+            cancelEvents.continuation.yield(())
+        }
+        func waitForStart() async -> Bool {
+            if started { return true }
+            var events = startEvents.stream.makeAsyncIterator()
+            return await events.next() != nil
+        }
+        func waitForCancellation() async -> Bool {
+            if cancelled { return true }
+            var events = cancelEvents.stream.makeAsyncIterator()
+            return await events.next() != nil
+        }
     }
     private func click() -> TuiMouseEvent {
         TuiMouseEvent(type: .click, button: .left, x: 0, y: 0, screenX: 0, screenY: 0, width: 80, height: 10)
@@ -117,7 +135,7 @@ struct T2ParityTests {
         #expect(selected == "latest")
     }
 
-    @Test func closingSessionSelectorCancelsTranscriptReads() async throws {
+    @Test(.timeLimit(.minutes(1))) func closingSessionSelectorCancelsTranscriptReads() async throws {
         let state = LoadState()
         let loader: SessionsLoader = { _ in
             await state.markStarted()
@@ -134,14 +152,10 @@ struct T2ParityTests {
             allSessionsLoader: loader,
             onSelect: { _ in }, onCancel: {}, onExit: {}, requestRender: {}
         )
-        for _ in 0..<100 where !(await state.started) {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        #expect(await state.waitForStart())
         #expect(await state.started)
         selector.closeSelector()
-        for _ in 0..<100 where !(await state.cancelled) {
-            try await Task.sleep(for: .milliseconds(2))
-        }
+        #expect(await state.waitForCancellation())
         #expect(await state.cancelled)
     }
 

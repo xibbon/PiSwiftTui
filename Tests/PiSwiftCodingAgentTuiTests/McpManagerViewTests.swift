@@ -28,6 +28,15 @@ private func waitForMcpView(_ check: @MainActor () async -> Bool) async throws {
 }
 
 @MainActor
+private func waitForMcpRender(_ renders: AsyncStream<Void>, until check: @MainActor () -> Bool) async throws {
+    if check() { return }
+    for await _ in renders {
+        if check() { return }
+    }
+    throw McpViewTestError.waitExpired
+}
+
+@MainActor
 private func mcpViewText(_ view: McpManagerView, width: Int = 120) -> String {
     stripTerminalSequences(view.render(width: width).joined(separator: "\n"))
 }
@@ -81,23 +90,25 @@ struct McpManagerViewTests {
     }
 
     @Test func liveMenuKeepsUserSelectionByValueAfterReorder() async throws {
-        let view = McpManagerView(theme: theme, requestRender: {})
+        let renders = AsyncStream<Void>.makeStream()
+        let view = McpManagerView(theme: theme, requestRender: { renders.continuation.yield(()) })
         let state = McpViewModel(mcpViewMenu(["a", "b", "c"]))
         let changes = AsyncStream<Void>.makeStream()
-        let terminated = Mutex(false)
-        changes.continuation.onTermination = { _ in terminated.withLock { $0 = true } }
+        let terminated = AsyncStream<Void>.makeStream()
+        changes.continuation.onTermination = { _ in terminated.continuation.yield(()) }
         let task = Task { await view.menu(build: { await state.build() }, changes: changes.stream) }
-        defer { task.cancel(); changes.continuation.finish(); view.dispose() }
-        try await waitForMcpView { mcpViewText(view).contains("→ a") }
+        defer { task.cancel(); changes.continuation.finish(); renders.continuation.finish(); view.dispose() }
+        try await waitForMcpRender(renders.stream) { mcpViewText(view).contains("→ a") }
         view.handleInput("\u{001B}[B")
         #expect(mcpViewText(view).contains("→ b"))
         await state.set(mcpViewMenu(["c", "a", "b"], selected: "c", title: "Updated servers"))
         changes.continuation.yield(())
-        try await waitForMcpView { mcpViewText(view).contains("Updated servers") }
+        try await waitForMcpRender(renders.stream) { mcpViewText(view).contains("Updated servers") }
         #expect(mcpViewText(view).contains("→ b"))
         view.handleInput("\r")
         #expect(await task.value == "b")
-        try await waitForMcpView { terminated.withLock { $0 } }
+        var terminationEvents = terminated.stream.makeAsyncIterator()
+        #expect(await terminationEvents.next() != nil)
         let count = await state.builds
         changes.continuation.yield(())
         await Task.yield()
@@ -151,16 +162,22 @@ struct McpManagerViewTests {
     }
 
     @Test func menuTaskCancellationStopsChangeConsumer() async throws {
-        let view = McpManagerView(theme: theme, requestRender: {})
+        let renders = AsyncStream<Void>.makeStream()
+        let view = McpManagerView(theme: theme, requestRender: { renders.continuation.yield(()) })
         let changes = AsyncStream<Void>.makeStream()
-        let stopped = Mutex(false)
-        changes.continuation.onTermination = { _ in stopped.withLock { $0 = true } }
-        let task = Task { await view.menu(build: { mcpViewMenu(["docs"]) }, changes: changes.stream) }
-        defer { task.cancel(); changes.continuation.finish(); view.dispose() }
-        try await waitForMcpView { mcpViewText(view).contains("→ docs") }
+        let stopped = AsyncStream<Void>.makeStream()
+        changes.continuation.onTermination = { _ in stopped.continuation.yield(()) }
+        let state = McpViewModel(mcpViewMenu(["docs"]))
+        let task = Task { await view.menu(build: { await state.build() }, changes: changes.stream) }
+        defer { task.cancel(); changes.continuation.finish(); renders.continuation.finish(); view.dispose() }
+        try await waitForMcpRender(renders.stream) { mcpViewText(view).contains("→ docs") }
+        await state.set(mcpViewMenu(["docs"], title: "Refreshed servers"))
+        changes.continuation.yield(())
+        try await waitForMcpRender(renders.stream) { mcpViewText(view).contains("Refreshed servers") }
         task.cancel()
         #expect(await task.value == nil)
-        try await waitForMcpView { stopped.withLock { $0 } }
+        var stopEvents = stopped.stream.makeAsyncIterator()
+        #expect(await stopEvents.next() != nil)
     }
 
     @Test func redirectPromptAcceptsTrimmedPastedURLAndIgnoresEmptySubmit() async throws {

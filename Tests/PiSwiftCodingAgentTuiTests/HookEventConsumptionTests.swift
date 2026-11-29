@@ -21,6 +21,7 @@ private final class HookEventResourceLoader: ResourceLoader {
 }
 
 private final class HookEventTerminal: Terminal {
+    var onProgressStopped: (() -> Void)?
     var columns = 80
     var rows = 24
     var kittyProtocolActive = false
@@ -35,6 +36,9 @@ private final class HookEventTerminal: Terminal {
     func clearFromCursor() {}
     func clearScreen() {}
     func setTitle(_ title: String) {}
+    func setProgress(_ active: Bool) {
+        if !active { onProgressStopped?() }
+    }
 }
 
 @MainActor
@@ -42,6 +46,7 @@ private struct HookEventHost {
     let session: AgentSession
     let runner: HookRunner
     let tui: TUI
+    let terminal: HookEventTerminal
     let mode: InteractiveMode
 
     init(hooks: [LoadedHook] = [], streamFn: StreamFn? = nil) {
@@ -62,7 +67,8 @@ private struct HookEventHost {
             resourceLoader: HookEventResourceLoader(), hookRunner: runner, modelRegistry: registry,
             reloadExtensionsHook: { LoadExtensionsResult(hooks: [], errors: []) }
         ))
-        tui = TUI(terminal: HookEventTerminal())
+        terminal = HookEventTerminal()
+        tui = TUI(terminal: terminal)
         let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
         mode = InteractiveMode(session: session, tui: tui, editor: editor)
     }
@@ -101,7 +107,7 @@ private struct HookEventHost {
         #expect(!host.transcript.contains("Auto-compaction started"))
     }
 
-    @Test func manualCommandFailureKeepsTheCommandErrorOnce() async throws {
+    @Test(.timeLimit(.minutes(1))) func manualCommandFailureKeepsTheCommandErrorOnce() async throws {
         let host = HookEventHost(streamFn: { model, _, _ in
             let message = AssistantMessage(content: [.text(TextContent(text: "incomplete"))],
                 api: model.api, provider: model.provider, model: model.id,
@@ -117,11 +123,12 @@ private struct HookEventHost {
         host.session.sessionManager.appendMessage(.user(UserMessage(content: .text("two"))))
         host.session.agent.messages = host.session.sessionManager.buildSessionContext().messages
         host.mode.subscribeToAgent()
+        let completion = AsyncStream<Void>.makeStream()
+        host.terminal.onProgressStopped = { completion.continuation.yield(()) }
         host.mode.handleCompactCommand(nil)
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !host.transcript.contains("token cap") && ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        var events = completion.stream.makeAsyncIterator()
+        #expect(await events.next() != nil)
+        completion.continuation.finish()
         #expect(host.transcript.components(separatedBy: "token cap").count == 2)
         #expect(host.transcript.components(separatedBy: "Error:").count == 2)
     }

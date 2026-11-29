@@ -448,14 +448,25 @@ struct InteractiveRebindTests {
 
         await mode.handleReloadCommand()
         #expect(next.agent.state.tools.contains { $0.name == "read" })
-        await mode.handleEditorSubmit("/compact")
-        for _ in 0..<200 {
-            if next.sessionManager.getEntries().contains(where: {
-                if case .compaction = $0 { return true }
-                return false
-            }) { break }
-            try await Task.sleep(for: .milliseconds(5))
+        let compactionSettled = AsyncStream<Void>.makeStream()
+        let stopWatchingCompaction = next.subscribe { event in
+            if case .agentSettled = event,
+               !next.isCompacting,
+               next.sessionManager.getEntries().contains(where: {
+                   if case .compaction = $0 { return true }
+                   return false
+               }) {
+                compactionSettled.continuation.yield(())
+            }
         }
+        defer {
+            stopWatchingCompaction()
+            compactionSettled.continuation.finish()
+        }
+        await mode.handleEditorSubmit("/compact")
+        var settledEvents = compactionSettled.stream.makeAsyncIterator()
+        #expect(await settledEvents.next() != nil)
+        #expect(!next.isCompacting)
         #expect(next.sessionManager.getEntries().contains {
             if case .compaction = $0 { return true }
             return false

@@ -243,10 +243,11 @@ private func runCLI(
 
     try process.run()
     let errorReader = TestPipeReader(stderrPipe)
+    stdoutPipe.fileHandleForWriting.closeFile()
 
     let payload = #"{"type":"get_state","id":"state_1"}"# + "\n"
     try stdinPipe.fileHandleForWriting.write(contentsOf: Data(payload.utf8))
-    let line = try readFirstLine(stdoutPipe, timeout: 5)
+    let line = try readFirstLine(stdoutPipe, timeout: 5, process: process)
     stdinPipe.fileHandleForWriting.closeFile()
     let outputReader = TestPipeReader(stdoutPipe)
     _ = outputReader.wait()
@@ -321,10 +322,11 @@ private func runCLI(
 
     try process.run()
     let errorReader = TestPipeReader(stderrPipe)
+    stdoutPipe.fileHandleForWriting.closeFile()
 
     let payload = #"{"type":"get_state","id":"state_1"}"# + "\n"
     try stdinPipe.fileHandleForWriting.write(contentsOf: Data(payload.utf8))
-    let line = try readFirstLine(stdoutPipe, timeout: 10)
+    let line = try readFirstLine(stdoutPipe, timeout: 10, process: process)
     stdinPipe.fileHandleForWriting.closeFile()
     let outputReader = TestPipeReader(stdoutPipe)
     _ = outputReader.wait()
@@ -442,9 +444,10 @@ private func assertRpcSignalExit(signal: Int32, expectedStatus: Int32) throws {
 
     try process.run()
     let errorReader = TestPipeReader(stderrPipe)
+    stdoutPipe.fileHandleForWriting.closeFile()
     let payload = #"{"type":"get_state","id":"state_1"}"# + "\n"
     try stdinPipe.fileHandleForWriting.write(contentsOf: Data(payload.utf8))
-    let line = try readFirstLine(stdoutPipe, timeout: 5)
+    let line = try readFirstLine(stdoutPipe, timeout: 5, process: process)
     #expect(line.contains(#""id":"state_1""#))
     let outputReader = TestPipeReader(stdoutPipe)
 
@@ -457,37 +460,36 @@ private func assertRpcSignalExit(signal: Int32, expectedStatus: Int32) throws {
     #expect(process.terminationStatus == expectedStatus)
 }
 
-private func readFirstLine(_ pipe: Pipe, timeout: TimeInterval) throws -> String {
+private func readFirstLine(_ pipe: Pipe, timeout: TimeInterval, process: Process) throws -> String {
     let fd = pipe.fileHandleForReading.fileDescriptor
-    let semaphore = DispatchSemaphore(value: 0)
-    let state = ProtectedLineState()
-
-    DispatchQueue.global().async {
-        var bytes: [UInt8] = []
-        var byte: UInt8 = 0
-        while true {
-            let count = Darwin.read(fd, &byte, 1)
-            if count <= 0 { break }
-            if byte == 0x0A { break }
-            bytes.append(byte)
+    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
+    var bytes: [UInt8] = []
+    var byte: UInt8 = 0
+    while true {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard now < deadline else {
+            throw RpcTestError(message: "Timed out waiting for RPC stdout line; pid=\(process.processIdentifier) running=\(process.isRunning)")
         }
-        state.set(String(decoding: bytes, as: UTF8.self))
-        semaphore.signal()
+        let remainingMs = Int32(max(1, min((deadline - now) / 1_000_000, 1_000)))
+        var readyFD = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let ready = Darwin.poll(&readyFD, 1, remainingMs)
+        if ready == 0 || (ready < 0 && errno == EINTR) { continue }
+        guard ready > 0 else { throw RpcTestError(message: "Could not poll RPC stdout: \(errno)") }
+        let count = Darwin.read(fd, &byte, 1)
+        if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+        guard count >= 0 else { throw RpcTestError(message: "Could not read RPC stdout: \(errno)") }
+        if count == 0 || byte == 0x0A { break }
+        bytes.append(byte)
     }
-
-    if semaphore.wait(timeout: .now() + timeout) == .timedOut {
-        throw RpcTestError(message: "Timed out waiting for RPC stdout line")
-    }
-    return state.get()
+    return String(decoding: bytes, as: UTF8.self)
 }
 
 private func waitForProcessExit(_ process: Process, timeout: TimeInterval) throws {
-    let semaphore = DispatchSemaphore(value: 0)
-    DispatchQueue.global().async {
-        process.waitUntilExit()
-        semaphore.signal()
+    let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
+    while process.isRunning && DispatchTime.now().uptimeNanoseconds < deadline {
+        usleep(10_000)
     }
-    if semaphore.wait(timeout: .now() + timeout) == .timedOut {
+    if process.isRunning {
         process.terminate()
         throw RpcTestError(message: "Timed out waiting for process exit")
     }
@@ -525,23 +527,6 @@ private func waitForPidExit(_ pid: pid_t, timeout: TimeInterval) -> Bool {
         usleep(50_000)
     }
     return !isPidAlive(pid)
-}
-
-private final class ProtectedLineState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var line = ""
-
-    func set(_ value: String) {
-        lock.lock()
-        line = value
-        lock.unlock()
-    }
-
-    func get() -> String {
-        lock.lock()
-        defer { lock.unlock() }
-        return line
-    }
 }
 
 @Test func plainHelpHasNoPackageManagerChatterV085() async throws {

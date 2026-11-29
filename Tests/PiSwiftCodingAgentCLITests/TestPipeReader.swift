@@ -11,7 +11,9 @@ final class TestPipeReader: Sendable {
     init(_ pipe: Pipe) {
         pipe.fileHandleForWriting.closeFile()
         readers.enter()
-        DispatchQueue.global().async {
+        // A blocking EOF read on the global queue can use every worker while
+        // parallel process tests wait for their children. Use a dedicated thread.
+        Thread.detachNewThread {
             let result = pipe.fileHandleForReading.readDataToEndOfFile()
             self.data.withLock { $0 = result }
             self.readers.leave()
