@@ -77,6 +77,11 @@ func mermaidFlowPresentation(_ source: String) -> MermaidFlowPresentation {
                 if url.hasPrefix("https://") || url.hasPrefix("http://") { links[fields[1]] = url }
             }
         default:
+            if let label = mermaidDanglingLinkLabel(trimmed) {
+                warnings.append("dropped, link has no target: \"\(trimmed)\"")
+                orphanLabels.append(label)
+                continue
+            }
             if fields.count == 2, fields[1] == "!" || fields[1] == "?" {
                 warnings.append("dropped, expected a link: \"\(fields[1])\"")
                 orphanLabels.append(fields[0])

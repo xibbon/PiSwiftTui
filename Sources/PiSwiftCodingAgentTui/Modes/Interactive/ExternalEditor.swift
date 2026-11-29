@@ -18,9 +18,10 @@ typealias ExternalEditorLauncher = (_ command: String, _ arguments: [String]) ->
 func editInExternalEditor(
     command: String,
     content: String,
+    temporaryDirectory: URL = FileManager.default.temporaryDirectory,
     launcher: ExternalEditorLauncher = launchExternalEditor
 ) -> ExternalEditorResult {
-    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-editor-\(UUID().uuidString)", isDirectory: true)
+    let directory = temporaryDirectory.appendingPathComponent("pi-editor-\(UUID().uuidString)", isDirectory: true)
     let file = directory.appendingPathComponent("prompt.md")
     do {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
@@ -45,7 +46,7 @@ func editInExternalEditor(
             return .complete(withoutBOM.hasSuffix("\n") ? String(withoutBOM.dropLast()) : withoutBOM)
         }
     } catch {
-        return .failed("Failed to launch external editor: \(command)")
+        return .failed("External editor failed: \(error.localizedDescription); prompt unchanged")
     }
 }
 

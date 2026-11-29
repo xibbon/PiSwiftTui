@@ -23,7 +23,18 @@ public let DEFAULT_APP_KEYBINDINGS: [AppAction: [KeyId]] = [
     .copyMessage: [Key.ctrl("x")],
 ]
 
+let appActionsByKeybinding: [String: AppAction] = [
+    "app.interrupt": .interrupt, "app.clear": .clear, "app.exit": .exit,
+    "app.suspend": .suspend, "app.thinking.cycle": .cycleThinkingLevel,
+    "app.model.cycleForward": .cycleModelForward, "app.model.cycleBackward": .cycleModelBackward,
+    "app.model.select": .selectModel, "app.tools.expand": .expandTools,
+    "app.thinking.toggle": .toggleThinking, "app.editor.external": .externalEditor,
+    "app.message.followUp": .followUp, "app.message.dequeue": .dequeue,
+    "app.clipboard.pasteImage": .pasteImage, "app.message.copy": .copyMessage,
+]
+
 public let DEFAULT_SELECTOR_KEYBINDINGS: KeybindingsConfig = [
+    "app.session.rename": [Key.ctrl("r")],
     "app.models.save": [Key.ctrl("s")],
     "app.thinking.save": [Key.ctrl("s")],
     "app.models.enableAll": [Key.ctrl("a")],
@@ -147,9 +158,9 @@ public final class KeybindingsManager {
 
     private static func buildMaps(config: KeybindingsConfig) -> [AppAction: [KeyId]] {
         var map = DEFAULT_APP_KEYBINDINGS
-        for (action, keys) in config {
-            if let appAction = AppAction(rawValue: action) {
-                map[appAction] = keys
+        for (keybinding, action) in appActionsByKeybinding {
+            if let keys = config[keybinding] ?? config[action.rawValue] {
+                map[action] = keys
             }
         }
         return map

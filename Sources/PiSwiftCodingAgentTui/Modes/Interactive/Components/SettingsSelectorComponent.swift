@@ -260,12 +260,13 @@ public final class SettingsSelectorComponent: Container, MouseFocusOwner, System
         didSet { settingsList.usesSystemCursor = usesSystemCursor }
     }
 
-    public init(config: SettingsConfig, callbacks: SettingsCallbacks) {
+    public init(config: SettingsConfig, callbacks: SettingsCallbacks, keybindings: KeybindingsManager? = nil) {
         let submenuState = SettingsSubmenuState()
         self.submenuState = submenuState
         let noticeState = NoticeSubmenuState(config.notices)
         let overrideState = ModelThinkingOverrideState(config.modelThinkingLevels)
         let supportsImages = getCapabilities().images != nil
+        let copyKey = keyDisplayText(keybindings?.getKeys(.copyMessage) ?? currentAppHintKeys(.copyMessage), capitalize: true)
 
         var items: [SettingItem] = [
             SettingItem(
@@ -440,7 +441,7 @@ public final class SettingsSelectorComponent: Container, MouseFocusOwner, System
             SettingItem(
                 id: "fullscreen-copy-on-select",
                 label: "Fullscreen copy on select",
-                description: "Automatically copy selected text in fullscreen mode; disable to copy selections with Ctrl+X",
+                description: "Automatically copy selected text in fullscreen mode; disable to copy selections with \(copyKey)",
                 currentValue: config.fullscreenCopyOnSelect ? "true" : "false",
                 values: ["true", "false"]
             ),

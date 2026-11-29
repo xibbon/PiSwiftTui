@@ -11,9 +11,27 @@ public func formatKeys(_ keys: [KeyId]) -> String {
     return keys.joined(separator: "/")
 }
 
+func keyDisplayText(_ keys: [KeyId], capitalize: Bool = false) -> String {
+    keys.map { key in
+        key.split(separator: "+", omittingEmptySubsequences: false).map { part in
+            #if os(macOS)
+            let displayPart = part.lowercased() == "alt" ? "option" : String(part)
+            #else
+            let displayPart = String(part)
+            #endif
+            guard capitalize, let first = displayPart.first else { return displayPart }
+            return first.uppercased() + displayPart.dropFirst()
+        }.joined(separator: "+")
+    }.joined(separator: "/")
+}
+
 /// Get display string for an editor action.
 public func editorKey(_ action: EditorAction) -> String {
     return formatKeys(getKeybindings().getKeys(action.keybinding))
+}
+
+func keyText(_ action: EditorAction) -> String {
+    keyDisplayText(getKeybindings().getKeys(action.keybinding))
 }
 
 /// Get display string for an app action.
@@ -29,7 +47,7 @@ public func appKey(_ keybindings: KeybindingsManager, _ action: AppAction) -> St
 ///   - description: Description text (e.g., "to expand", "cancel")
 /// - Returns: Formatted string with dim key and muted description
 public func keyHint(_ action: EditorAction, _ description: String) -> String {
-    return theme.fg(.dim, editorKey(action)) + theme.fg(.muted, " \(description)")
+    rawKeyHint(keyText(action), description)
 }
 
 /// Format a keybinding hint for app-level actions.
@@ -72,17 +90,8 @@ public func hostKeybindingHints() -> HookKeybindingHints {
 }
 
 private func extensionKeyText(_ id: String) -> String {
-    let actions: [String: AppAction] = [
-        "app.interrupt": .interrupt, "app.clear": .clear, "app.exit": .exit,
-        "app.suspend": .suspend, "app.thinking.cycle": .cycleThinkingLevel,
-        "app.model.cycleForward": .cycleModelForward, "app.model.cycleBackward": .cycleModelBackward,
-        "app.model.select": .selectModel, "app.tools.expand": .expandTools,
-        "app.thinking.toggle": .toggleThinking, "app.editor.external": .externalEditor,
-        "app.message.followUp": .followUp, "app.message.dequeue": .dequeue,
-        "app.clipboard.pasteImage": .pasteImage, "app.message.copy": .copyMessage,
-    ]
     let text: String
-    if let action = actions[id] {
+    if let action = appActionsByKeybinding[id] {
         text = keyText(action)
     } else if id.hasPrefix("tui.") {
         text = formatKeys(getKeybindings().getKeys(id))

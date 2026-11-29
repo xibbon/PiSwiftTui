@@ -222,6 +222,24 @@ import Testing
         #expect(unknown.contains("[Showing lines"))
     }
 
+    // output-file-failures.test.ts:235: shows why the full output is missing once, below the output.
+    @Test func shellShowsTheSpillErrorOnceBelowOutput() throws {
+        let error = "ENOENT: output file failure"
+        let warning = "Could not save the full output: \(error)"
+        let output = "last line\n\n[Showing lines 5-10 of 10. \(warning)]"
+        let truncation: [String: Any] = ["truncated": true, "truncatedBy": "lines", "outputLines": 6, "totalLines": 10]
+        let details: [String: Any] = ["fullOutputError": error, "truncation": truncation]
+        let final = toolTestText(try result("bash", output, details: details), width: 200)
+        #expect(final.contains("last line\n\n[\(warning). Truncated: showing 6 of 10 lines]"))
+        #expect(final.components(separatedBy: warning).count == 2)
+        #expect(!final.contains("[Showing lines"))
+
+        let partial = toolTestText(try result("bash", output, details: details, context: context(partial: true)), width: 200)
+        #expect(partial.contains("[Showing lines"))
+        let untruncated = toolTestText(try result("bash", "last line", details: ["fullOutputError": error]), width: 200)
+        #expect(untruncated.contains("[\(warning)]"))
+    }
+
     @Test func shellTimerInvalidatesThenStopsOnFinalResult() async throws {
         let state = ToolRenderState()
         var invalidations = 0

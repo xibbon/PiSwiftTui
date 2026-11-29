@@ -911,6 +911,13 @@ private func mapToAnyCodable(_ dict: [String: Any]) -> [String: AnyCodable] {
 }
 
 private func modelToDict(_ model: Model) -> [String: Any] {
+    var cost = [
+        "input": model.cost.input,
+        "output": model.cost.output,
+        "cacheRead": model.cost.cacheRead,
+        "cacheWrite": model.cost.cacheWrite,
+    ]
+    cost["imageOutput"] = model.cost.imageOutput
     var dict: [String: Any] = [
         "id": model.id,
         "name": model.name,
@@ -919,12 +926,7 @@ private func modelToDict(_ model: Model) -> [String: Any] {
         "baseUrl": model.baseUrl,
         "reasoning": model.reasoning,
         "input": model.input.map { $0.rawValue },
-        "cost": [
-            "input": model.cost.input,
-            "output": model.cost.output,
-            "cacheRead": model.cost.cacheRead,
-            "cacheWrite": model.cost.cacheWrite,
-        ],
+        "cost": cost,
         "contextWindow": model.contextWindow,
         "maxTokens": model.maxTokens,
     ]
@@ -941,19 +943,24 @@ private func modelToDict(_ model: Model) -> [String: Any] {
         compatDict["requiresAssistantAfterToolResult"] = compat.requiresAssistantAfterToolResult as Any
         compatDict["requiresThinkingAsText"] = compat.requiresThinkingAsText as Any
         compatDict["requiresMistralToolIds"] = compat.requiresMistralToolIds as Any
+        compatDict["thinkingFormat"] = compat.thinkingFormat?.rawValue
+        compatDict["supportsStrictMode"] = compat.supportsStrictMode
+        compatDict["supportsReasoningReplay"] = compat.supportsReasoningReplay
         dict["compat"] = compatDict
     }
     return dict
 }
 
 private func bashResultToDict(_ result: BashResult) -> [String: Any] {
-    [
+    var dict: [String: Any] = [
         "output": result.output,
         "exitCode": result.exitCode as Any,
         "cancelled": result.cancelled,
         "truncated": result.truncated,
         "fullOutputPath": result.fullOutputPath as Any,
     ]
+    dict["fullOutputError"] = result.fullOutputError
+    return dict
 }
 
 private func sessionStatsToDict(_ stats: SessionStats) -> [String: Any] {

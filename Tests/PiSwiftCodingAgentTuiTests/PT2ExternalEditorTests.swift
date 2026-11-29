@@ -46,6 +46,28 @@ import Testing
         .failed("Failed to launch external editor: /path/that/does/not/exist/editor"))
 }
 
+// v1.7.0 external-editor.test.ts:65: reports a temp dir it cannot write to.
+@Test func externalEditorReportsMissingTemporaryDirectory() {
+    let missing = FileManager.default.temporaryDirectory
+        .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        .appendingPathComponent("tmp", isDirectory: true)
+    let result = editInExternalEditor(command: "true", content: "original", temporaryDirectory: missing) { _, _ in
+        Issue.record("The editor launched without a prompt file")
+        return .launchFailed
+    }
+    guard case .failed(let message) = result else {
+        Issue.record("Expected a temporary directory error, got \(result)")
+        return
+    }
+    let prefix = "External editor failed: "
+    let suffix = "; prompt unchanged"
+    #expect(message.hasPrefix(prefix))
+    #expect(message.hasSuffix(suffix))
+    let reason = message.dropFirst(prefix.count).dropLast(suffix.count)
+    #expect(reason.contains("pi-editor-"))
+    #expect(!FileManager.default.fileExists(atPath: missing.deletingLastPathComponent().path))
+}
+
 @Test func pt2ExternalEditorCommandSelectionAndArguments() {
     var settings = Settings()
     settings.externalEditor = "code --wait"

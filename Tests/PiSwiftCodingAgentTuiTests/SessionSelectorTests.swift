@@ -1,4 +1,5 @@
 import Foundation
+import MiniTui
 import Testing
 @testable import PiSwiftCodingAgent
 @testable import PiSwiftCodingAgentTui
@@ -391,6 +392,54 @@ func resumeNavigationClearsPendingPath() {
     list.setSessions(sessions, showCwd: false)
     list.handleInput("\r")
     #expect(selected == sessions[2].path)
+}
+
+@MainActor
+@Suite(.serialized)
+struct CT1bSessionKeybindingTests {
+    // Upstream v1.7.0 session-selector-rename.test.ts:112.
+    @Test("names the key that submits the rename")
+    func sessionRenameShowsConfiguredSubmit() async throws {
+        let session = makeSession(id: "a", name: "Old name")
+        var renamedPath: String?
+        var renamedValue: String?
+        let selector = SessionSelectorComponent(currentSessionsLoader: { _ in [session] }, allSessionsLoader: { _ in [] },
+            onSelect: { _ in }, onCancel: {}, onExit: {}, requestRender: {}, renameSession: { path, name in
+                renamedPath = path
+                renamedValue = name
+                return nil
+            })
+        defer { selector.closeSelector() }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !toolTestText(selector).contains("Old name") && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(toolTestText(selector).contains("Old name"))
+        let previous = getKeybindings()
+        setKeybindings(TUIKeybindingsManager(userBindings: [TUIKeybinding.inputSubmit: ["ctrl+s"],
+            TUIKeybinding.selectCancel: ["ctrl+q"]]))
+        defer { setKeybindings(previous) }
+        selector.getSessionList().handleInput("\u{0012}")
+        #expect(toolTestText(selector).contains("ctrl+s to save · ctrl+q to cancel"))
+        selector.handleInput("\u{001B}[115;5u")
+        #expect(renamedPath == session.path)
+        #expect(renamedValue == "Old name")
+    }
+
+    // Upstream v1.7.0 session-selector.ts:160 and :449.
+    @Test func sessionScopeShowsConfiguredTab() {
+        let previous = getKeybindings()
+        setKeybindings(TUIKeybindingsManager(userBindings: [TUIKeybinding.inputTab: ["ctrl+t"]]))
+        defer { setKeybindings(previous) }
+        let selector = SessionSelectorComponent(currentSessionsLoader: { _ in [] }, allSessionsLoader: { _ in [] },
+            onSelect: { _ in }, onCancel: {}, onExit: {}, requestRender: {})
+        defer { selector.closeSelector() }
+        let currentScope = toolTestText(selector)
+        #expect(currentScope.contains("ctrl+t scope · re:<pattern> regex · \"phrase\" exact"))
+        #expect(currentScope.contains("No sessions in current folder. Press ctrl+t to view all."))
+        selector.handleInput("\u{0014}")
+        #expect(toolTestText(selector).contains("Resume Session (All)"))
+    }
 }
 
 // MARK: - formatSessionDate edge cases

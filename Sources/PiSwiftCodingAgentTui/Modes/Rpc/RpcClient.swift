@@ -1016,7 +1016,7 @@ func decodeAgentEvent(_ dict: [String: Any], ordered: OrderedJSON? = nil) -> Rpc
             assistantMessageEvent: eventObject?["type"] as? String,
             assistantMessageContentIndex: eventObject?["contentIndex"] as? Int,
             assistantMessageDelta: eventObject?["delta"] as? String,
-            usage: (dict["usage"] as? [String: Any]).map(decodeUsage),
+            usage: (dict["usage"] as? [String: Any]).map(usageFromJSONObject),
             assistantMessageToolCallId: toolCall?.id ?? eventObject?["id"] as? String,
             assistantMessageToolName: toolCall?.name ?? eventObject?["toolName"] as? String,
             toolCallId: toolCall?.id ?? eventObject?["id"] as? String,
@@ -1111,7 +1111,7 @@ private func decodeToolResultMessage(_ dict: [String: Any], ordered: OrderedJSON
         toolName: toolName,
         content: contentBlocks,
         details: details,
-        usage: (dict["usage"] as? [String: Any]).map(decodeUsage),
+        usage: (dict["usage"] as? [String: Any]).map(usageFromJSONObject),
         nestedCalls: (dict["nestedCalls"] as? [String: Any]).flatMap {
             nestedToolCallsFromJSONObject($0, ordered: ordered?["nestedCalls"])
         },
@@ -1130,30 +1130,11 @@ private func decodeAgentToolResult(_ dict: [String: Any], ordered: OrderedJSON? 
     var result = AgentToolResult(content: contentBlocks, details: details)
     result.structuredContent = dict["structuredContent"].map { AnyCodable($0) }
     result.isError = dict["isError"] as? Bool
-    result.usage = (dict["usage"] as? [String: Any]).map(decodeUsage)
+    result.usage = (dict["usage"] as? [String: Any]).map(usageFromJSONObject)
     return result
 }
 
-private func decodeUsage(_ dict: [String: Any]) -> Usage {
-    let input = dict["input"] as? Int ?? 0
-    let output = dict["output"] as? Int ?? 0
-    let cacheRead = dict["cacheRead"] as? Int ?? 0
-    let cacheWrite = dict["cacheWrite"] as? Int ?? 0
-    let totalTokens = dict["totalTokens"] as? Int ?? (input + output + cacheRead + cacheWrite)
-    var usage = Usage(input: input, output: output, cacheRead: cacheRead, cacheWrite: cacheWrite, totalTokens: totalTokens)
-    if let cost = dict["cost"] as? [String: Any] {
-        usage.cost.input = cost["input"] as? Double ?? 0
-        usage.cost.output = cost["output"] as? Double ?? 0
-        usage.cost.cacheRead = cost["cacheRead"] as? Double ?? 0
-        usage.cost.cacheWrite = cost["cacheWrite"] as? Double ?? 0
-        usage.cost.total = cost["total"] as? Double ?? 0
-        // v1.5.2 A-COST: whether the total is what the provider billed (absent: an estimate).
-        usage.cost.totalFromProvider = cost["totalFromProvider"] as? Bool
-    }
-    return usage
-}
-
-private func decodeModel(_ dict: [String: Any]) -> Model? {
+func decodeModel(_ dict: [String: Any]) -> Model? {
     guard let id = dict["id"] as? String else { return nil }
     let name = dict["name"] as? String ?? id
     let api = Api(rawValue: dict["api"] as? String ?? "") ?? .openAIResponses
@@ -1166,7 +1147,8 @@ private func decodeModel(_ dict: [String: Any]) -> Model? {
         input: costDict["input"] as? Double ?? 0,
         output: costDict["output"] as? Double ?? 0,
         cacheRead: costDict["cacheRead"] as? Double ?? 0,
-        cacheWrite: costDict["cacheWrite"] as? Double ?? 0
+        cacheWrite: costDict["cacheWrite"] as? Double ?? 0,
+        imageOutput: costDict["imageOutput"] as? Double
     )
     let contextWindow = dict["contextWindow"] as? Int ?? 0
     let maxTokens = dict["maxTokens"] as? Int ?? 0
@@ -1198,7 +1180,10 @@ private func decodeCompat(_ dict: [String: Any]) -> OpenAICompat {
         requiresToolResultName: dict["requiresToolResultName"] as? Bool,
         requiresAssistantAfterToolResult: dict["requiresAssistantAfterToolResult"] as? Bool,
         requiresThinkingAsText: dict["requiresThinkingAsText"] as? Bool,
-        requiresMistralToolIds: dict["requiresMistralToolIds"] as? Bool
+        requiresMistralToolIds: dict["requiresMistralToolIds"] as? Bool,
+        thinkingFormat: (dict["thinkingFormat"] as? String).flatMap(OpenAICompatThinkingFormat.init(rawValue:)),
+        supportsStrictMode: dict["supportsStrictMode"] as? Bool,
+        supportsReasoningReplay: dict["supportsReasoningReplay"] as? Bool
     )
 }
 
@@ -1256,13 +1241,15 @@ private func decodeCompactionResult(_ dict: [String: Any]) -> CompactionResult {
     return CompactionResult(summary: summary, firstKeptEntryId: firstKeptEntryId, tokensBefore: tokensBefore, details: details)
 }
 
-private func decodeBashResult(_ dict: [String: Any]) -> BashResult {
+func decodeBashResult(_ dict: [String: Any]) -> BashResult {
     let output = dict["output"] as? String ?? ""
     let exitCode = dict["exitCode"] as? Int
     let cancelled = dict["cancelled"] as? Bool ?? false
     let truncated = dict["truncated"] as? Bool ?? false
     let fullOutputPath = dict["fullOutputPath"] as? String
-    return BashResult(output: output, exitCode: exitCode, cancelled: cancelled, truncated: truncated, fullOutputPath: fullOutputPath)
+    let fullOutputError = dict["fullOutputError"] as? String
+    return BashResult(output: output, exitCode: exitCode, cancelled: cancelled, truncated: truncated,
+        fullOutputPath: fullOutputPath, fullOutputError: fullOutputError)
 }
 
 private func decodeSessionStats(_ dict: [String: Any]) -> SessionStats {

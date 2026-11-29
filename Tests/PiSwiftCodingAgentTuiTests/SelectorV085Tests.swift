@@ -341,6 +341,16 @@ struct SelectorV085Tests {
         #expect(selectorText(list).contains("  ✓ dark")); #expect(selectorText(list).contains("→   light"))
     }
 
+    // Upstream v1.7.0 settings-selector.ts:778.
+    @Test func fullscreenCopyDescriptionShowsConfiguredKey() {
+        let keybindings = KeybindingsManager.inMemory(config: ["app.message.copy": ["ctrl+y", "alt+x"]])
+        let list = SettingsSelectorComponent(config: selectorConfig(), callbacks: selectorCallbacks(),
+            keybindings: keybindings).getSettingsList()
+        list.selectItem(id: "fullscreen-copy-on-select")
+        #expect(selectorText(list, width: 160).contains(
+            "Automatically copy selected text in fullscreen mode; disable to copy selections with Ctrl+Y/Option+X"))
+    }
+
     @Test func settingsAutomaticThemeKeepsActiveMarker() {
         var config = selectorConfig(); config.currentTheme = "light/dark"
         let list = SettingsSelectorComponent(config: config, callbacks: selectorCallbacks()).getSettingsList()
@@ -391,7 +401,27 @@ struct SelectorV085Tests {
         for character in "second" { menu.handleInput(String(character)) }
         menu.handleInput("\r")
         #expect(selected == "b")
-        #expect(selectorText(menu).contains("Type to filter · Enter to select · Esc to go back"))
+        // Upstream v1.7.0 settings-submenu.ts:89–90 uses the configured key names.
+        #expect(selectorText(menu).contains("Type to filter · enter to select · escape/ctrl+c to go back"))
+    }
+
+    // Upstream v1.7.0 settings-submenu.test.ts:48.
+    @Test("names the configured select keys")
+    func settingsSubmenuShowsConfiguredSelectKeys() {
+        let previous = getKeybindings()
+        setKeybindings(TUIKeybindingsManager(userBindings: [
+            TUIKeybinding.selectConfirm: ["ctrl+y"], TUIKeybinding.selectCancel: ["ctrl+q"],
+        ]))
+        defer { setKeybindings(previous) }
+        var selected: String?
+        var cancelled = false
+        let menu = SelectSubmenu(title: "Theme", description: "", options: [SelectItem(value: "dark", label: "dark")],
+            currentValue: "dark", onSelect: { selected = $0 }, onCancel: { cancelled = true })
+        #expect(selectorText(menu).contains("ctrl+y to select · ctrl+q to go back"))
+        menu.handleInput("\u{0019}")
+        menu.handleInput("\u{0011}")
+        #expect(selected == "dark")
+        #expect(cancelled)
     }
 
     @Test("keeps the selection when a cursor key leaves the query unchanged")

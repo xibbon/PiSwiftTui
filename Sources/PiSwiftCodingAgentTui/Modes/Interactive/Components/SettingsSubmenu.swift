@@ -55,7 +55,8 @@ public final class SelectSubmenu: Container, MouseFocusOwner, SystemCursorAware,
         addChild(Spacer(1))
         addChild(listContainer)
         addChild(Spacer(1))
-        let hint = searchable ? "  Type to filter · Enter to select · Esc to go back" : "  Enter to select · Esc to go back"
+        let keysHint = "\(keyText(.selectConfirm)) to select · \(keyText(.selectCancel)) to go back"
+        let hint = searchable ? "  Type to filter · \(keysHint)" : "  \(keysHint)"
         addChild(Text(theme.fg(.dim, hint), paddingX: 0, paddingY: 0))
         rebuild(options, preselect: currentValue)
     }

@@ -34,11 +34,13 @@ func formatSessionDate(_ date: Date, relativeTo now: Date) -> String {
 
 private final class SessionSelectorHeader: Component {
     private var scope: SessionScope
+    private let canRename: Bool
     private var loading = false
     private var loadProgress: (loaded: Int, total: Int)?
 
-    init(scope: SessionScope) {
+    init(scope: SessionScope, canRename: Bool) {
         self.scope = scope
+        self.canRename = canRename
     }
 
     func setScope(_ scope: SessionScope) {
@@ -74,8 +76,14 @@ private final class SessionSelectorHeader: Component {
         let availableLeft = max(0, width - visibleWidth(rightText) - 1)
         let left = truncateToWidth(leftText, maxWidth: availableLeft, ellipsis: "")
         let spacing = max(0, width - visibleWidth(left) - visibleWidth(rightText))
-        let hint = theme.fg(.muted, "Tab to toggle scope")
-        return ["\(left)\(String(repeating: " ", count: spacing))\(rightText)", hint]
+        let hint = keyHint(.tab, "scope") + theme.fg(.muted, " · re:<pattern> regex · \"phrase\" exact")
+        var lines = ["\(left)\(String(repeating: " ", count: spacing))\(rightText)",
+                     truncateToWidth(hint, maxWidth: width, ellipsis: "…")]
+        if canRename {
+            let renameHint = rawKeyHint(selectorKeyText("app.session.rename"), "rename")
+            lines.append(truncateToWidth(renameHint, maxWidth: width, ellipsis: "…"))
+        }
+        return lines
     }
 }
 
@@ -93,6 +101,7 @@ final class SessionList: Component, SystemCursorAware {
     var onCancel: (() -> Void)?
     var onExit: (() -> Void)?
     var onToggleScope: (() -> Void)?
+    var onRename: ((SessionInfo) -> Void)?
     private let maxVisible = 5
     private var searchCache: [String: (source: String, lower: String)] = [:]
     var usesSystemCursor: Bool {
@@ -154,7 +163,8 @@ final class SessionList: Component, SystemCursorAware {
             if showCwd {
                 lines.append(theme.fg(.muted, "  No sessions found"))
             } else {
-                lines.append(theme.fg(.muted, "  No sessions in current folder. Press Tab to view all."))
+                let message = "  No sessions in current folder. Press \(keyText(.tab)) to view all."
+                lines.append(theme.fg(.muted, truncateToWidth(message, maxWidth: width, ellipsis: "…")))
             }
             return lines
         }
@@ -208,6 +218,14 @@ final class SessionList: Component, SystemCursorAware {
         let kb = getKeybindings()
         if kb.matches(keyData, TUIKeybinding.inputTab) {
             onToggleScope?()
+            return
+        }
+        if let onRename, selectorKeyMatches(keyData, "app.session.rename") {
+            if let selected = filteredSessions[safe: selectedIndex] {
+                selectionTouched = true
+                selectedPath = selected.path
+                onRename(selected)
+            }
             return
         }
         if kb.matches(keyData, TUIKeybinding.selectUp) {
@@ -270,9 +288,22 @@ final class SessionList: Component, SystemCursorAware {
     }
 }
 
-public final class SessionSelectorComponent: Container, SelectorClosable {
-    public override var capturesViewportInput: Bool { true }
-    public override func handleInput(_ data: String) { sessionList.handleInput(data) }
+public final class SessionSelectorComponent: Container, SelectorClosable, SystemCursorAware {
+    public override var capturesViewportInput: Bool { renameInput == nil }
+    public var usesSystemCursor = false {
+        didSet {
+            sessionList.usesSystemCursor = usesSystemCursor
+            renameInput?.usesSystemCursor = usesSystemCursor
+        }
+    }
+    public override func handleInput(_ data: String) {
+        if let renameInput {
+            renameInput.handleInput(data)
+            requestRender()
+        } else {
+            sessionList.handleInput(data)
+        }
+    }
     private let sessionList: SessionList
     private let header: SessionSelectorHeader
     private var scope: SessionScope = .current
@@ -286,6 +317,8 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
     private let allSessionsLoader: SessionsLoader
     private let onCancel: () -> Void
     private let requestRender: () -> Void
+    private let renameSession: ((String, String) -> String?)?
+    private var renameInput: Input?
     private var currentLoadTask: Task<Void, Never>?
     private var allLoadTask: Task<Void, Never>?
     private var currentGeneration = 0
@@ -298,21 +331,17 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
         onSelect: @escaping (String) -> Void,
         onCancel: @escaping () -> Void,
         onExit: @escaping () -> Void,
-        requestRender: @escaping () -> Void
+        requestRender: @escaping () -> Void,
+        renameSession: ((String, String) -> String?)? = nil
     ) {
         self.currentSessionsLoader = currentSessionsLoader
         self.allSessionsLoader = allSessionsLoader
         self.onCancel = onCancel
         self.requestRender = requestRender
-        self.header = SessionSelectorHeader(scope: scope)
+        self.renameSession = renameSession
+        self.header = SessionSelectorHeader(scope: scope, canRename: renameSession != nil)
         self.sessionList = SessionList(sessions: [], showCwd: false)
         super.init()
-
-        addChild(Spacer(1))
-        addChild(header)
-        addChild(Spacer(1))
-        addChild(DynamicBorder())
-        addChild(Spacer(1))
 
         sessionList.onSelect = { [weak self] path in self?.closeSelector(); onSelect(path) }
         sessionList.onCancel = { [weak self] in self?.closeSelector(); onCancel() }
@@ -320,20 +349,69 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
         sessionList.onToggleScope = { [weak self] in
             self?.toggleScope()
         }
+        if renameSession != nil {
+            sessionList.onRename = { [weak self] session in self?.showRenameInput(for: session) }
+        }
 
-        addChild(sessionList)
-        addChild(Spacer(1))
-        addChild(DynamicBorder())
-
+        showSessionList()
         loadCurrentSessions()
     }
 
+    private func showSessionList() {
+        renameInput = nil
+        clear()
+        addChild(Spacer(1))
+        addChild(header)
+        addChild(Spacer(1))
+        addChild(DynamicBorder())
+        addChild(Spacer(1))
+        addChild(sessionList)
+        addChild(Spacer(1))
+        addChild(DynamicBorder())
+    }
+
+    private func showRenameInput(for session: SessionInfo) {
+        guard let renameSession, !(scope == .current ? currentLoading : allLoading) else { return }
+        let input = Input()
+        input.setValue(session.name ?? "")
+        input.focused = true
+        input.usesSystemCursor = usesSystemCursor
+        renameInput = input
+        let errorText = Text("", paddingX: 1, paddingY: 0)
+        input.onEscape = { [weak self] in self?.showSessionList() }
+        input.onSubmit = { [weak self] value in
+            guard let self else { return }
+            let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            if let error = renameSession(session.path, name) {
+                errorText.setText(theme.fg(.error, "Failed to rename session: \(error)"))
+                return
+            }
+            showSessionList()
+            loadCurrentSessions()
+            if scope == .all || allSessions != nil || allLoading { loadAllSessions() }
+        }
+        clear()
+        addChild(Spacer(1))
+        addChild(DynamicBorder())
+        addChild(Text(theme.bold("Rename Session"), paddingX: 1, paddingY: 0))
+        addChild(Spacer(1))
+        addChild(input)
+        addChild(Spacer(1))
+        let hint = "\(keyText(.submit)) to save · \(keyText(.selectCancel)) to cancel"
+        addChild(Text(theme.fg(.muted, hint), paddingX: 1, paddingY: 0))
+        addChild(errorText)
+        addChild(DynamicBorder())
+        requestRender()
+    }
+
     private func loadCurrentSessions() {
+        currentLoadTask?.cancel()
         currentGeneration += 1
         let generation = currentGeneration
         currentLoading = true
         currentLoadedCount = 0
-        header.setLoading(true)
+        if scope == .current { header.setLoading(true) }
         requestRender()
         currentLoadTask = Task { @MainActor [weak self] in
             guard let self else { return }
@@ -366,55 +444,57 @@ public final class SessionSelectorComponent: Container, SelectorClosable {
         }
     }
 
+    private func loadAllSessions() {
+        allLoadTask?.cancel()
+        allLoading = true
+        allLoadedCount = 0
+        if scope == .all { header.setLoading(true) }
+        requestRender()
+        allGeneration += 1
+        let generation = allGeneration
+        allLoadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                let sessions = try await allSessionsLoader { [weak self] loaded, total, sessions in
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.closed, generation == self.allGeneration else { return }
+                        guard loaded >= self.allLoadedCount else { return }
+                        self.allLoadedCount = loaded
+                        if self.scope == .all { self.header.setProgress(loaded: loaded, total: total) }
+                        self.allSessions = sessions
+                        if self.scope == .all { self.sessionList.setSessions(sessions, showCwd: true, partial: true) }
+                        self.requestRender()
+                    }
+                }
+                guard !closed, generation == allGeneration else { return }
+                self.allSessions = sessions
+                allLoadedCount = .max
+                allLoading = false
+                if scope == .all {
+                    self.header.setLoading(false)
+                    self.sessionList.setSessions(sessions, showCwd: true)
+                }
+                self.requestRender()
+                if !currentLoading && (self.allSessions?.isEmpty ?? true) && (self.currentSessions?.isEmpty ?? true) {
+                    self.closeSelector()
+                    self.onCancel()
+                }
+            } catch is CancellationError { } catch {
+                guard !closed, generation == allGeneration else { return }
+                allLoading = false
+                if scope == .all { header.setLoading(false); requestRender() }
+            }
+        }
+    }
+
     private func toggleScope() {
         if scope == .current {
             scope = .all
+            header.setScope(scope)
+            sessionList.setSessions(allSessions ?? [], showCwd: true, partial: allLoading || allSessions == nil)
             if allSessions == nil {
-                allLoadTask?.cancel()
-                allLoading = true
-                allLoadedCount = 0
-                header.setLoading(true)
-                header.setScope(.all)
-                sessionList.setSessions([], showCwd: true, partial: true)
-                requestRender()
-                allGeneration += 1
-                let generation = allGeneration
-                allLoadTask = Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    do {
-                        let sessions = try await allSessionsLoader { [weak self] loaded, total, sessions in
-                            Task { @MainActor [weak self] in
-                                guard let self, !self.closed, generation == self.allGeneration else { return }
-                                guard loaded >= self.allLoadedCount else { return }
-                                self.allLoadedCount = loaded
-                                if self.scope == .all { self.header.setProgress(loaded: loaded, total: total) }
-                                self.allSessions = sessions
-                                if self.scope == .all { self.sessionList.setSessions(sessions, showCwd: true, partial: true) }
-                                self.requestRender()
-                            }
-                        }
-                        guard !closed, generation == allGeneration else { return }
-                        self.allSessions = sessions
-                        allLoadedCount = .max
-                        allLoading = false
-                        if scope == .all {
-                            self.header.setLoading(false)
-                            self.sessionList.setSessions(sessions, showCwd: true)
-                        }
-                        self.requestRender()
-                        if !currentLoading && (self.allSessions?.isEmpty ?? true) && (self.currentSessions?.isEmpty ?? true) {
-                            self.closeSelector()
-                            self.onCancel()
-                        }
-                    } catch is CancellationError { } catch {
-                        guard !closed, generation == allGeneration else { return }
-                        allLoading = false
-                        if scope == .all { header.setLoading(false); requestRender() }
-                    }
-                }
+                loadAllSessions()
             } else {
-                sessionList.setSessions(allSessions ?? [], showCwd: true, partial: allLoading)
-                header.setScope(scope)
                 header.setLoading(allLoading)
             }
         } else {

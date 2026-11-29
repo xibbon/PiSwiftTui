@@ -102,6 +102,10 @@ private func transformMermaidFences(
         }
 
         let original = lines[fence.start...fence.end].joined(separator: "\n")
+        output.append(original)
+        replacedAtEnd = false
+        index = fence.end + 1
+
         let safeBody = String(String.UnicodeScalarView(fence.body.unicodeScalars.filter { scalar in
             let value = scalar.value
             return value == 9 || value == 10 || value == 13 ||
@@ -109,34 +113,29 @@ private func transformMermaidFences(
         }))
         let pie = renderMermaidPie(safeBody, theme: options.theme)
         let presentation = mermaidFlowPresentation(safeBody)
-        var rendered = pie?.lines ?? parseMermaidDiagram(presentation.source)
-            .flatMap { renderMermaidDiagram($0, theme: options.theme, presentation: presentation) }
-        if options.isStreaming, rendered != nil {
-            for label in presentation.orphanLabels {
-                rendered?.append("")
-                rendered?.append("┌" + String(repeating: "─", count: label.count + 2) + "┐")
-                rendered?.append("│ \(label) │")
-                rendered?.append("└" + String(repeating: "─", count: label.count + 2) + "┘")
-            }
-        }
-        guard let rendered,
-              rendered.allSatisfy({ visibleWidth($0) <= width }) else {
-            output.append(original)
-            replacedAtEnd = false
-            index = fence.end + 1
-            continue
-        }
+        let rendered = pie?.lines ?? parseMermaidDiagram(presentation)
+            .map { renderMermaidDiagram($0, theme: options.theme, presentation: presentation) }
+        guard let rendered else { continue }
 
         let warnings = pie?.warnings ?? presentation.warnings
+        let requiredWidth = rendered.lazy.map(visibleWidth).max() ?? 0
+        let notice: String?
         if let warning = warnings.first, !options.isStreaming {
             let suffix = warnings.count > 1 ? " (+\(warnings.count - 1) more)" : ""
-            let notice = "Mermaid diagram not rendered: \(warning)\(suffix)"
-            output.append(original + "\n" + markdownCodeSpan(options.theme?.fg(.warning, notice) ?? notice) + "  ")
+            notice = "Mermaid diagram not rendered: \(warning)\(suffix)"
+        } else if requiredWidth > width {
+            guard !options.isStreaming else { continue }
+            notice = "Mermaid diagram not rendered: needs \(requiredWidth) columns, \(width) available"
         } else {
-            output.append(rendered.map(markdownCodeSpan).joined(separator: "  \n"))
+            notice = nil
+        }
+
+        if let notice {
+            output[output.count - 1] += "\n" + markdownCodeSpan(options.theme?.fg(.warning, notice) ?? notice) + "  "
+        } else {
+            output[output.count - 1] = rendered.map(markdownCodeSpan).joined(separator: "  \n")
         }
         replacedAtEnd = true
-        index = fence.end + 1
     }
 
     let transformed = output.joined(separator: "\n")
@@ -185,8 +184,8 @@ private func mermaidFence(lines: [String], start: Int, allowUnclosed: Bool) -> M
     )
 }
 
-private func parseMermaidDiagram(_ source: String) -> MermaidDiagram? {
-    let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+private func parseMermaidDiagram(_ presentation: MermaidFlowPresentation) -> MermaidDiagram? {
+    let lines = presentation.source.split(separator: "\n", omittingEmptySubsequences: false)
         .map { $0.trimmingCharacters(in: .whitespaces) }
         .filter { !$0.isEmpty && !$0.hasPrefix("%%") }
     guard let header = lines.first else { return nil }
@@ -232,7 +231,11 @@ private func parseMermaidDiagram(_ source: String) -> MermaidDiagram? {
         edges.append((leftID, rightID))
     }
 
-    guard !edges.isEmpty, nodes.count == edges.count + 1 else { return nil }
+    if edges.isEmpty {
+        guard !presentation.orphanLabels.isEmpty else { return nil }
+    } else if nodes.count != edges.count + 1 {
+        return nil
+    }
     for index in edges.indices {
         guard edges[index].0 == nodes[index].id, edges[index].1 == nodes[index + 1].id else {
             return nil
@@ -250,6 +253,11 @@ private func mermaidArrowRange(in line: String) -> Range<String.Index>? {
         if let range = line.range(of: arrow) { return range }
     }
     return nil
+}
+
+func mermaidDanglingLinkLabel(_ line: String) -> String? {
+    guard let arrow = mermaidArrowRange(in: line), arrow.upperBound == line.endIndex else { return nil }
+    return parseMermaidNode(String(line[..<arrow.lowerBound]))?.label
 }
 
 private func parseMermaidNode(_ token: String) -> MermaidNode? {
@@ -276,16 +284,24 @@ private func parseMermaidNode(_ token: String) -> MermaidNode? {
     return MermaidNode(id: String(id), label: label, style: nil, href: nil)
 }
 
-private func renderMermaidDiagram(_ diagram: MermaidDiagram, theme: Theme?, presentation: MermaidFlowPresentation) -> [String]? {
-    guard !diagram.nodes.isEmpty else { return nil }
+private func renderMermaidDiagram(_ diagram: MermaidDiagram, theme: Theme?, presentation: MermaidFlowPresentation) -> [String] {
     let nodes = diagram.nodes.map { MermaidNode(id: $0.id, label: $0.label,
         style: presentation.styles[$0.id], href: presentation.links[$0.id]) }
-    switch diagram.direction {
-    case .horizontal:
-        return renderHorizontalMermaid(nodes, theme: theme, edgeStyles: presentation.edgeStyles)
-    case .vertical:
-        return renderVerticalMermaid(nodes, theme: theme, edgeStyles: presentation.edgeStyles)
+    var lines: [String] = []
+    if !nodes.isEmpty {
+        switch diagram.direction {
+        case .horizontal:
+            lines = renderHorizontalMermaid(nodes, theme: theme, edgeStyles: presentation.edgeStyles)
+        case .vertical:
+            lines = renderVerticalMermaid(nodes, theme: theme, edgeStyles: presentation.edgeStyles)
+        }
     }
+    for label in presentation.orphanLabels {
+        if !lines.isEmpty { lines.append("") }
+        let node = MermaidNode(id: label, label: label, style: nil, href: nil)
+        lines.append(contentsOf: renderHorizontalMermaid([node], theme: theme, edgeStyles: [:]))
+    }
+    return lines
 }
 
 private func renderHorizontalMermaid(_ nodes: [MermaidNode], theme: Theme?, edgeStyles: [Int: MermaidAuthoredStyle]) -> [String] {

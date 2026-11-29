@@ -146,6 +146,19 @@ struct T1KeybindingTests {
         }
     }
 
+    // Upstream v1.7.0 core/keybindings.ts:240–246, 286–295.
+    @Test func appKeybindingsPreferConfiguredCanonicalNames() throws {
+        try withBindings([
+            "app.interrupt": "ctrl+q", "interrupt": "ctrl+y",
+            "app.message.followUp": "ctrl+f", "app.message.copy": [],
+        ]) { manager in
+            #expect(manager.matches("\u{0011}", .interrupt))
+            #expect(!manager.matches("\u{0019}", .interrupt))
+            #expect(manager.matches("\u{0006}", .followUp))
+            #expect(manager.getKeys(.copyMessage).isEmpty)
+        }
+    }
+
     @Test func inMemoryConfigRemainsUnfiltered() {
         let manager = KeybindingsManager.inMemory(config: [
             "interrupt": ["Ctrl+x"], "clear": [], "$schema": ["a"], "extension.action": ["not-a-key"],

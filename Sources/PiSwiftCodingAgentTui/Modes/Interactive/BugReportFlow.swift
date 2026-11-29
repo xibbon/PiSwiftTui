@@ -85,7 +85,7 @@ struct BugReportUI {
                 description: "\(bugReportDisclaimer)\n\nWhat went wrong? (optional)",
                 onSubmit: { value in restoreEditor(); continuation.resume(returning: value) },
                 onCancel: { restoreEditor(); continuation.resume(returning: nil) },
-                externalEditorCommand: session.settingsManager.getExternalEditorCommand())
+                externalEditorCommand: session.settingsManager.getExternalEditorCommand(), usesLegacyShortcuts: true)
             show(component)
         }
     }

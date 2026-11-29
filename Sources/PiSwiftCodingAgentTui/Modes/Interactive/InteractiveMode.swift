@@ -1142,12 +1142,16 @@ public final class InteractiveMode {
             },
             pasteToEditor: { [weak self] text in
                 Task { @MainActor in
-                    self?.editor?.handleInput("\u{001B}[200~\(text)\u{001B}[201~")
+                    guard let self, let editor = self.editor else { return }
+                    editor.handleInput("\u{001B}[200~\(text)\u{001B}[201~")
+                    self.ui.requestRender()
                 }
             },
             setEditorText: { [weak self] text in
                 Task { @MainActor in
-                    self?.editor?.setText(text)
+                    guard let self, let editor = self.editor else { return }
+                    editor.setText(text)
+                    self.ui.requestRender()
                 }
             },
             getEditorText: { [weak self] in
@@ -1568,7 +1572,7 @@ public final class InteractiveMode {
         return await waitForExtensionDialog { wait in
             let editor = HookEditorComponent(tui: tui, title: title, prefill: prefill,
                 onSubmit: { wait.finish($0) }, onCancel: { wait.finish(nil) },
-                externalEditorCommand: session.settingsManager.getExternalEditorCommand())
+                externalEditorCommand: session.settingsManager.getExternalEditorCommand(), keybindings: keybindings)
             wait.component = editor
             pushExtensionDialog(ExtensionDialog(id: wait.id, component: editor,
                 blocked: BlockedStatus(kind: .question, message: title), cancel: { wait.finish(nil) }))
@@ -2312,7 +2316,9 @@ public final class InteractiveMode {
         let tracker = bugReportHints
         Task { @MainActor [weak self] in
             guard await tracker.shouldSuggest(sessionId: sessionId, message: message), let self else { return }
-            self.chatContainer.addChild(ThemedText({ theme.fg(.muted, "If this looks like a pi bug, /bug sends a report to the developers.") }, paddingX: 1, paddingY: 0))
+            self.chatContainer.addChild(ThemedText({
+                theme.fg(.muted, "If this looks like a \(APP_NAME) bug, use /bug to send a report to the developers.")
+            }, paddingX: 1, paddingY: 0))
             self.scheduleRender()
         }
     }
@@ -2645,10 +2651,10 @@ public final class InteractiveMode {
             case "bashExecution":
                 if let bash = decodeBashExecutionMessage(custom) {
                     if let tui {
-                        let component = BashExecutionComponent(command: bash.command, ui: tui, excludeFromContext: bash.excludeFromContext ?? false, outputPad: tuiConfiguration.outputPad)
+                        let component = BashExecutionComponent(command: bash.command, ui: tui, excludeFromContext: bash.excludeFromContext ?? false, outputPad: tuiConfiguration.outputPad, keybindings: keybindings)
                         component.appendOutput(bash.output)
-                        let truncation = bash.truncated ? truncateTail(bash.output) : nil
-                        component.setComplete(exitCode: bash.exitCode, cancelled: bash.cancelled, truncationResult: truncation, fullOutputPath: bash.fullOutputPath)
+                        component.setComplete(exitCode: bash.exitCode, cancelled: bash.cancelled, truncated: bash.truncated,
+                            fullOutputPath: bash.fullOutputPath, fullOutputError: bash.fullOutputError)
                         component.setExpanded(toolOutputExpanded)
                         chatContainer.addChild(component)
                     }
@@ -3803,7 +3809,8 @@ public final class InteractiveMode {
                 return
             }
             if bashAbort != nil {
-                showWarning("A bash command is already running")
+                showWarning("A bash command is already running. Press \(appKey(keybindings, .interrupt)) to cancel it first.")
+                editor.setText(text)
                 return
             }
             editor.addToHistory(trimmed)
@@ -3905,7 +3912,7 @@ public final class InteractiveMode {
         guard self.session === session else { return }
 
         if let result = eventResult?.result {
-            let component = BashExecutionComponent(command: command, ui: tui, excludeFromContext: excludeFromContext, outputPad: tuiConfiguration.outputPad)
+            let component = BashExecutionComponent(command: command, ui: tui, excludeFromContext: excludeFromContext, outputPad: tuiConfiguration.outputPad, keybindings: keybindings)
             component.setExpanded(toolOutputExpanded)
             bashComponent = component
 
@@ -3920,8 +3927,8 @@ public final class InteractiveMode {
             if !result.output.isEmpty {
                 component.appendOutput(result.output)
             }
-            let truncation = result.truncated ? truncateTail(result.output) : nil
-            component.setComplete(exitCode: result.exitCode, cancelled: result.cancelled, truncationResult: truncation, fullOutputPath: result.fullOutputPath)
+            component.setComplete(exitCode: result.exitCode, cancelled: result.cancelled, truncated: result.truncated,
+                fullOutputPath: result.fullOutputPath, fullOutputError: result.fullOutputError)
 
             do {
                 let message = BashExecutionMessage(
@@ -3931,6 +3938,7 @@ public final class InteractiveMode {
                     cancelled: result.cancelled,
                     truncated: result.truncated,
                     fullOutputPath: result.fullOutputPath,
+                    fullOutputError: result.fullOutputError,
                     excludeFromContext: excludeFromContext ? true : nil
                 )
                 if deferDisplay {
@@ -3949,7 +3957,7 @@ public final class InteractiveMode {
         }
 
         let operations = eventResult?.operations ?? DefaultBashOperations()
-        let component = BashExecutionComponent(command: command, ui: tui, excludeFromContext: excludeFromContext, outputPad: tuiConfiguration.outputPad)
+        let component = BashExecutionComponent(command: command, ui: tui, excludeFromContext: excludeFromContext, outputPad: tuiConfiguration.outputPad, keybindings: keybindings)
         component.setExpanded(toolOutputExpanded)
         bashComponent = component
 
@@ -3988,8 +3996,8 @@ public final class InteractiveMode {
                 return
             }
 
-            let truncation = result.truncated ? truncateTail(result.output) : nil
-            component.setComplete(exitCode: result.exitCode, cancelled: result.cancelled, truncationResult: truncation, fullOutputPath: result.fullOutputPath)
+            component.setComplete(exitCode: result.exitCode, cancelled: result.cancelled, truncated: result.truncated,
+                fullOutputPath: result.fullOutputPath, fullOutputError: result.fullOutputError)
 
             do {
                 let message = BashExecutionMessage(
@@ -3999,6 +4007,7 @@ public final class InteractiveMode {
                     cancelled: result.cancelled,
                     truncated: result.truncated,
                     fullOutputPath: result.fullOutputPath,
+                    fullOutputError: result.fullOutputError,
                     excludeFromContext: excludeFromContext ? true : nil
                 )
 
@@ -4098,7 +4107,7 @@ public final class InteractiveMode {
             fullscreenExitOutput: settingsManager.getFullscreenExitOutput(),
             fullscreenCopyOnSelect: settingsManager.getFullscreenCopyOnSelect(),
             terminalTheme: themeController?.getTerminalTheme() ?? .dark,
-            thinkingCycleKey: formatKeyDisplay(keybindings.getKeys(.cycleThinkingLevel))
+            thinkingCycleKey: getAppKeyDisplay(.cycleThinkingLevel)
         )
 
         config.fullscreenWheelScrollLines = settingsManager.getFullscreenWheelScrollLines()
@@ -4250,7 +4259,7 @@ public final class InteractiveMode {
                 settingsManager.setFullscreenWheelScrollLines(lines)
                 self?.setFullscreenWheelScrollLines(lines)
             }
-            let selector = SettingsSelectorComponent(config: config, callbacks: callbacks)
+            let selector = SettingsSelectorComponent(config: config, callbacks: callbacks, keybindings: keybindings)
             return (component: selector, focus: selector)
         }
     }
@@ -4329,7 +4338,7 @@ public final class InteractiveMode {
                     onCancel: { done() },
                     onSelectAsDefault: { [weak self] in self?.selectThinkingLevel($0, persist: true); done() },
                     defaultThinkingLevel: ThinkingLevel(rawValue: session.settingsManager.getDefaultThinkingLevel() ?? "") ?? DEFAULT_THINKING_LEVEL,
-                    cycleKey: self.formatKeyDisplay(self.keybindings.getKeys(.cycleThinkingLevel)))
+                    cycleKey: self.getAppKeyDisplay(.cycleThinkingLevel))
                 return (component: selector, focus: selector)
             }
             return
@@ -4751,9 +4760,32 @@ public final class InteractiveMode {
                 },
                 requestRender: { [weak self] in
                     self?.ui.requestRender()
+                },
+                renameSession: { [weak self] path, name in
+                    let activeManager = session.sessionManager
+                    let isActiveSession = activeManager.getSessionFile().map { activePath in
+                        URL(fileURLWithPath: activePath).resolvingSymlinksInPath()
+                            == URL(fileURLWithPath: path).resolvingSymlinksInPath()
+                    } ?? false
+                    let manager: SessionManager
+                    if isActiveSession {
+                        manager = activeManager
+                    } else {
+                        guard isValidSessionFile(path) else { return "The session file is unavailable." }
+                        do {
+                            manager = try SessionManager.openValidated(path)
+                        } catch {
+                            return error.localizedDescription
+                        }
+                    }
+                    guard !manager.appendSessionInfo(name).isEmpty else {
+                        return manager.getLastWriteError() ?? "The session name could not be saved."
+                    }
+                    if isActiveSession { self?.updateTerminalTitle() }
+                    return nil
                 }
             )
-            return (component: selector, focus: selector.getSessionList())
+            return (component: selector, focus: selector)
         }
     }
 
@@ -5652,6 +5684,7 @@ public final class InteractiveMode {
         let deleteToLineStart = getEditorKeyDisplay(.deleteToLineStart)
         let deleteToLineEnd = getEditorKeyDisplay(.deleteToLineEnd)
         let tab = getEditorKeyDisplay(.tab)
+        let cancelAutocomplete = getEditorKeyDisplay(.selectCancel)
 
         let interrupt = getAppKeyDisplay(.interrupt)
         let clear = getAppKeyDisplay(.clear)
@@ -5688,7 +5721,8 @@ public final class InteractiveMode {
 | Key | Action |
 |-----|--------|
 | `\(tab)` | Path completion / accept autocomplete |
-| `\(interrupt)` | Cancel autocomplete / abort streaming |
+| `\(cancelAutocomplete)` | Cancel autocomplete |
+| `\(interrupt)` | Abort streaming or running bash command |
 | `\(clear)` | Clear editor (first) / exit (second) |
 | `\(exit)` | Exit (when editor is empty) |
 | `\(suspend)` | Suspend to background |
@@ -5862,23 +5896,12 @@ public final class InteractiveMode {
         showRuntimeDiagnostics()
     }
 
-    private func formatKeyDisplay(_ keys: [KeyId]) -> String {
-        return keys.map { formatKeyDisplay($0) }.joined(separator: "/")
-    }
-
-    private func formatKeyDisplay(_ keys: String) -> String {
-        return keys.split(separator: "+").map { part in
-            guard let first = part.first else { return "" }
-            return first.uppercased() + part.dropFirst()
-        }.joined(separator: "+")
-    }
-
     private func getAppKeyDisplay(_ action: AppAction) -> String {
-        return formatKeyDisplay(keybindings.getDisplayString(action))
+        keyDisplayText(keybindings.getKeys(action), capitalize: true)
     }
 
     private func getEditorKeyDisplay(_ action: EditorAction) -> String {
-        return formatKeyDisplay(getKeybindings().getKeys(action.keybinding))
+        keyDisplayText(getKeybindings().getKeys(action.keybinding), capitalize: true)
     }
 
     @MainActor
@@ -6042,7 +6065,10 @@ private func decodeBashExecutionMessage(_ custom: AgentCustomMessage) -> BashExe
     let cancelled = payload["cancelled"] as? Bool ?? false
     let truncated = payload["truncated"] as? Bool ?? false
     let fullOutputPath = payload["fullOutputPath"] as? String
-    return BashExecutionMessage(command: command, output: output, exitCode: exitCode, cancelled: cancelled, truncated: truncated, fullOutputPath: fullOutputPath, timestamp: custom.timestamp, excludeFromContext: payload["excludeFromContext"] as? Bool)
+    let fullOutputError = payload["fullOutputError"] as? String
+    return BashExecutionMessage(command: command, output: output, exitCode: exitCode, cancelled: cancelled,
+        truncated: truncated, fullOutputPath: fullOutputPath, fullOutputError: fullOutputError,
+        timestamp: custom.timestamp, excludeFromContext: payload["excludeFromContext"] as? Bool)
 }
 
 private func decodeBranchSummaryMessage(_ custom: AgentCustomMessage) -> BranchSummaryMessage? {

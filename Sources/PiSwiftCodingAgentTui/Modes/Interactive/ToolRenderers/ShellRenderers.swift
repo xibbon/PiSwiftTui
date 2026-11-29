@@ -31,9 +31,11 @@ public func createShellRenderers(prompt: String) -> ToolRenderers {
             let truncation = details["truncation"] as? [String: Any] ?? [:]
             let truncated = truncation["truncated"] as? Bool == true
             let fullOutputPath = details["fullOutputPath"] as? String
-            if !options.isPartial, truncated, let fullOutputPath, output.hasSuffix("]"),
+            let fullOutputError = details["fullOutputError"] as? String
+            if !options.isPartial, truncated, let footerMarker = fullOutputPath ?? fullOutputError,
+               !footerMarker.isEmpty, output.hasSuffix("]"),
                let footer = output.range(of: "\n\n[", options: .backwards),
-               output[footer.lowerBound...].contains(fullOutputPath) {
+               output[footer.lowerBound...].contains(footerMarker) {
                 output = String(output[..<footer.lowerBound]).replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
             }
             if !output.isEmpty {
@@ -48,17 +50,21 @@ public func createShellRenderers(prompt: String) -> ToolRenderers {
                     })
                 }
             }
-            if truncated || fullOutputPath != nil {
-                var warnings: [String] = []
-                if let fullOutputPath { warnings.append("Full output: \(fullOutputPath)") }
-                if truncated {
-                    let outputLines = truncation["outputLines"] as? Int ?? 0
-                    if truncation["truncatedBy"] as? String == "lines" {
-                        warnings.append("Truncated: showing \(outputLines) of \(truncation["totalLines"] as? Int ?? 0) lines")
-                    } else {
-                        warnings.append("Truncated: \(outputLines) lines shown (\(formatSize(truncation["maxBytes"] as? Int ?? DEFAULT_MAX_BYTES)) limit)")
-                    }
+            var warnings: [String] = []
+            if let fullOutputPath, !fullOutputPath.isEmpty {
+                warnings.append("Full output: \(fullOutputPath)")
+            } else if let fullOutputError, !fullOutputError.isEmpty {
+                warnings.append("Could not save the full output: \(fullOutputError)")
+            }
+            if truncated {
+                let outputLines = truncation["outputLines"] as? Int ?? 0
+                if truncation["truncatedBy"] as? String == "lines" {
+                    warnings.append("Truncated: showing \(outputLines) of \(truncation["totalLines"] as? Int ?? 0) lines")
+                } else {
+                    warnings.append("Truncated: \(outputLines) lines shown (\(formatSize(truncation["maxBytes"] as? Int ?? DEFAULT_MAX_BYTES)) limit)")
                 }
+            }
+            if !warnings.isEmpty {
                 component.addChild(Text("\n" + theme.fg(.warning, "[\(warnings.joined(separator: ". "))]"), paddingX: 0, paddingY: 0))
             }
             if let timerText {

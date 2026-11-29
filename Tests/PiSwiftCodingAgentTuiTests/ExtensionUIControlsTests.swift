@@ -44,6 +44,19 @@ private final class ControlsTerminal: Terminal {
     func setTitle(_ title: String) {}
 }
 
+@MainActor
+private final class ControlsRenderRequester: RenderRequesting {
+    private let onRequest: () -> Void
+
+    init(onRequest: @escaping () -> Void) {
+        self.onRequest = onRequest
+    }
+
+    func requestRender() {
+        onRequest()
+    }
+}
+
 private final class ControlsProvider: AutocompleteProvider {
     let base: any AutocompleteProvider
     let value: String
@@ -116,6 +129,31 @@ private struct PT1EventFailure: LocalizedError {
 
 @MainActor
 @Suite struct ExtensionUIControlsTests {
+    // Manual regression from v1.7.0 commit 8c1afaae5: extensions change editor text after an await.
+    @Test(arguments: [false, true])
+    func asyncEditorMutationRequestsRenderAfterUpdatingText(_ isPaste: Bool) async throws {
+        let host = ControlsHost()
+        defer { host.close() }
+        await host.mode.initializeHooksAndCustomTools()
+        let ui = host.runner.getUIContext()
+        host.editor.setText("Draft: ")
+        var renderedText: [String] = []
+        host.mode.ui = ControlsRenderRequester { renderedText.append(host.editor.getExpandedText()) }
+
+        await Task.yield()
+        if isPaste {
+            ui.pasteToEditor("Extension text")
+        } else {
+            ui.setEditorText("Extension text")
+        }
+
+        let deadline = ContinuousClock.now + .seconds(1)
+        while renderedText.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        #expect(renderedText == [isPaste ? "Draft: Extension text" : "Extension text"])
+    }
+
     @Test("renders startup diagnostics inside the transcript")
     func startupDiagnosticsStayInTranscript() {
         let diagnostics = [ResourceDiagnostic(type: "error", message: "startup error"),

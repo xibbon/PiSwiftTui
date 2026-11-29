@@ -8,6 +8,8 @@ public final class HookEditorComponent: Container, SystemCursorAware {
     private let onSubmitCallback: (String) -> Void
     private let onCancelCallback: () -> Void
     private let tui: TUI
+    private let keybindings: KeybindingsManager?
+    private let usesLegacyShortcuts: Bool
     private let externalEditorCommand: String
     private let editorFailure = Text("")
     public var usesSystemCursor: Bool {
@@ -22,11 +24,15 @@ public final class HookEditorComponent: Container, SystemCursorAware {
         description: String? = nil,
         onSubmit: @escaping (String) -> Void,
         onCancel: @escaping () -> Void,
-        externalEditorCommand: String? = nil
+        externalEditorCommand: String? = nil,
+        keybindings: KeybindingsManager? = nil,
+        usesLegacyShortcuts: Bool = false
     ) {
         self.tui = tui
         self.onSubmitCallback = onSubmit
         self.onCancelCallback = onCancel
+        self.keybindings = keybindings
+        self.usesLegacyShortcuts = usesLegacyShortcuts
         self.externalEditorCommand = externalEditorCommand
             ?? ProcessInfo.processInfo.environment["VISUAL"]
             ?? ProcessInfo.processInfo.environment["EDITOR"]
@@ -47,26 +53,38 @@ public final class HookEditorComponent: Container, SystemCursorAware {
         if let prefill {
             editor.setText(prefill)
         }
+        if !usesLegacyShortcuts { editor.onSubmit = onSubmit }
         addChild(editor)
         addChild(editorFailure)
 
         addChild(Spacer(1))
-        let hint = "ctrl+enter submit  esc cancel  ctrl+g external editor"
-        addChild(Text(theme.fg(.dim, hint), paddingX: 1, paddingY: 0))
+        let externalKeys = keybindings?.getKeys(.externalEditor) ?? currentAppHintKeys(.externalEditor)
+        let hint = usesLegacyShortcuts ? theme.fg(.dim, "ctrl+enter submit  esc cancel  ctrl+g external editor") : [
+            keyHint(.submit, "submit"),
+            keyHint(.newLine, "newline"),
+            keyHint(.selectCancel, "cancel"),
+            rawKeyHint(keyDisplayText(externalKeys), "external editor")
+        ].joined(separator: "  ")
+        addChild(Text(hint, paddingX: 1, paddingY: 0))
         addChild(Spacer(1))
         addChild(DynamicBorder())
     }
 
     public override func handleInput(_ keyData: String) {
-        if keyData == "\u{001B}[13;5u" || keyData == "\u{001B}[27;5;13~" {
+        let tuiKeys = getKeybindings()
+        let acceptsLegacySubmit = usesLegacyShortcuts || tuiKeys.getKeys(TUIKeybinding.inputSubmit) == [Key.enter]
+        if acceptsLegacySubmit && matchesKey(keyData, Key.ctrl("enter")) {
             onSubmitCallback(editor.getText())
             return
         }
-        if isEscape(keyData) || isCtrlC(keyData) {
+        let cancel = usesLegacyShortcuts ? isEscape(keyData) || isCtrlC(keyData) : tuiKeys.matches(keyData, TUIKeybinding.selectCancel)
+        if cancel {
             onCancelCallback()
             return
         }
-        if isCtrlG(keyData) {
+        let external = usesLegacyShortcuts ? isCtrlG(keyData)
+            : keybindings?.matches(keyData, .externalEditor) ?? appKeyMatches(keyData, .externalEditor)
+        if external {
             openExternalEditor()
             return
         }

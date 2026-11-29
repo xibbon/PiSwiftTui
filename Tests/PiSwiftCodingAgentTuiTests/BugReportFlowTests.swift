@@ -58,6 +58,29 @@ private func waitForBugComponent<T: Component>(_ type: T.Type, in container: Con
         #expect(conversation.contains("Only the last 1 of 2 messages"))
     }
 
+    // v1.7.0 interactive-mode.ts:2379–2385: use /bug to send a report to the developers.
+    @Test func assistantErrorShowsCurrentBugHintOnce() async throws {
+        let session = t3aSession()
+        defer { session.dispose() }
+        let tui = TUI(terminal: BugFlowTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor)
+        var message = t3aAssistant()
+        message.stopReason = .error
+        message.errorMessage = "Unexpected internal state"
+        mode.handleAgentEvent(.messageEnd(message: .assistant(message)))
+        mode.handleAgentEvent(.messageEnd(message: .assistant(message)))
+
+        let hint = "If this looks like a pi bug, use /bug to send a report to the developers."
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !mode.chatContainer.render(width: 100).joined(separator: "\n").contains(hint)
+            && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let output = mode.chatContainer.render(width: 100).joined(separator: "\n")
+        #expect(output.components(separatedBy: hint).count == 2)
+    }
+
     @Test func localZipKeepsMultilineDescriptionAndShareEntry() async throws {
         initTheme("dark")
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-bug-flow-\(UUID().uuidString)")

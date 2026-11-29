@@ -13,13 +13,14 @@ public final class BashExecutionComponent: Container, OutputPaddingSetting {
     private var status: String = "running"
     private var exitCode: Int?
     private let loader: Loader
-    private var truncationResult: TruncationResult?
+    private var truncated = false
     private var fullOutputPath: String?
+    private var fullOutputError: String?
     private var expanded = false
     private let contentContainer: Container
     private let ui: TUI
 
-    public init(command: String, ui: TUI, excludeFromContext: Bool = false, outputPad: Int = 1) {
+    public init(command: String, ui: TUI, excludeFromContext: Bool = false, outputPad: Int = 1, keybindings: KeybindingsManager? = nil) {
         self.command = command
         self.ui = ui
         let colorKey: ThemeColor = excludeFromContext ? .dim : .bashMode
@@ -28,11 +29,12 @@ public final class BashExecutionComponent: Container, OutputPaddingSetting {
         let borderColor: (String) -> String = { theme.fg(colorKey, $0) }
 
         self.contentContainer = Container()
+        let interruptKey = keyDisplayText(keybindings?.getKeys(.interrupt) ?? currentAppHintKeys(.interrupt))
         self.loader = Loader(
             ui: ui,
             spinnerColorFn: { theme.fg(colorKey, $0) },
             messageColorFn: { theme.fg(.muted, $0) },
-            message: "Running... (esc to cancel)"
+            message: "Running... (\(interruptKey) to cancel)"
         )
 
         super.init()
@@ -80,12 +82,25 @@ public final class BashExecutionComponent: Container, OutputPaddingSetting {
         exitCode: Int?,
         cancelled: Bool,
         truncationResult: TruncationResult? = nil,
-        fullOutputPath: String? = nil
+        fullOutputPath: String? = nil,
+        fullOutputError: String? = nil
+    ) {
+        setComplete(exitCode: exitCode, cancelled: cancelled, truncated: truncationResult?.truncated == true,
+            fullOutputPath: fullOutputPath, fullOutputError: fullOutputError)
+    }
+
+    func setComplete(
+        exitCode: Int?,
+        cancelled: Bool,
+        truncated: Bool,
+        fullOutputPath: String?,
+        fullOutputError: String?
     ) {
         self.exitCode = exitCode
         self.status = cancelled ? "cancelled" : ((exitCode ?? 0) != 0 ? "error" : "complete")
-        self.truncationResult = truncationResult
+        self.truncated = truncated
         self.fullOutputPath = fullOutputPath
+        self.fullOutputError = fullOutputError
 
         loader.stop()
         updateDisplay()
@@ -134,9 +149,11 @@ public final class BashExecutionComponent: Container, OutputPaddingSetting {
             statusParts.append(theme.fg(.error, "(exit \(exitCode ?? 0))"))
         }
 
-        let wasTruncated = (truncationResult?.truncated ?? false) || contextTruncation.truncated
-        if wasTruncated, let fullOutputPath {
-            statusParts.append(theme.fg(.warning, "Output truncated. Full output: \(fullOutputPath)"))
+        if truncated || contextTruncation.truncated {
+            let message = BashExecutionMessage(command: command, output: fullOutput, exitCode: exitCode,
+                cancelled: status == "cancelled", truncated: true, fullOutputPath: fullOutputPath,
+                fullOutputError: fullOutputError)
+            statusParts.append(theme.fg(.warning, bashTruncationNote(message)))
         }
 
         if !statusParts.isEmpty {

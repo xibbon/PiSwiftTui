@@ -290,7 +290,10 @@ private final class ConfigSelectorHeader: Component {
 
     func render(width: Int) -> [String] {
         let title = theme.bold(projectMode ? "Project Local Resources" : "Global Resources")
-        let hint = theme.fg(.muted, "tab switch scope - space toggle - esc close")
+        let separator = theme.fg(.muted, " · ")
+        let hint = keyHint(.tab, "switch mode") + separator
+            + rawKeyHint("space", projectMode ? "cycle inherit/+/-" : "toggle") + separator
+            + keyHint(.selectCancel, "close")
         let spacing = max(1, width - visibleWidth(title) - visibleWidth(hint))
         return [
             truncateToWidth("\(title)\(String(repeating: " ", count: spacing))\(hint)", maxWidth: width, ellipsis: ""),
@@ -488,10 +491,6 @@ private final class ResourceList: Component, SystemCursorAware {
     func handleInput(_ data: String) {
         let kb = getKeybindings()
 
-        if matchesKey(data, Key.ctrl("c")) {
-            onExit?()
-            return
-        }
         if kb.matches(data, TUIKeybinding.selectUp) {
             selectedIndex = findNextItem(fromIndex: selectedIndex, direction: -1)
             return
@@ -526,7 +525,11 @@ private final class ResourceList: Component, SystemCursorAware {
             onCancel?()
             return
         }
-        if data == "\t" {
+        if matchesKey(data, Key.ctrl("c")) {
+            onExit?()
+            return
+        }
+        if kb.matches(data, TUIKeybinding.inputTab) {
             onSwitchScope?()
             return
         }

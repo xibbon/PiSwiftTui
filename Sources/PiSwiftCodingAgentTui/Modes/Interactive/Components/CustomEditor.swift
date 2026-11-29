@@ -167,7 +167,14 @@ public final class CustomEditor: Component, SystemCursorAware, EditorComponent, 
             return
         }
 
-        for (action, handler) in actionHandlers where action != .interrupt && action != .exit {
+        if let followUpHandler = actionHandlers[.followUp], keybindings.matches(data, .followUp) {
+            if editor.confirmAutocomplete() != .applied {
+                followUpHandler()
+            }
+            return
+        }
+
+        for (action, handler) in actionHandlers where action != .interrupt && action != .exit && action != .followUp {
             if keybindings.matches(data, action) {
                 handler()
                 return

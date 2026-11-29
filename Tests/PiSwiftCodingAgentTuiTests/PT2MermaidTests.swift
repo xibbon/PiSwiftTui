@@ -192,3 +192,42 @@ private func mermaidMarkdown(_ source: String) -> String { "```mermaid\n\(source
         #expect(transform(source, 120) == source)
     }
 }
+
+// v1.7.0 mermaid.test.ts:43: leaves unsupported diagrams unchanged and explains oversized ones.
+@Test func oversizedMermaidExplainsRequiredWidthAfterStreaming() {
+    let unsupported = mermaidMarkdown("gantt\n  title Plan")
+    let oversized = mermaidMarkdown("flowchart LR\n  A[Start] --> B[Done]")
+    let final = createMermaidMarkdownTransform(options: MermaidMarkdownTransformOptions())
+    let streaming = createMermaidMarkdownTransform(options: MermaidMarkdownTransformOptions(isStreaming: true))
+
+    #expect(final(unsupported, 10) == unsupported)
+    #expect(streaming(oversized, 10) == oversized)
+    #expect(final(oversized, 10) == oversized + "\n`Mermaid diagram not rendered: needs 21 columns, 10 available`  \n")
+    #expect(final(oversized, 21).contains("│ Start ├───▶│ Done │"))
+}
+
+// v1.7.0 mermaid.test.ts:54: reports warnings instead of width when an oversized diagram also has warnings.
+@Test func oversizedMermaidKeepsWarningsAheadOfWidthNotes() {
+    let invalid = mermaidMarkdown("flowchart LR\n  A[Start] --> B[Done]\n  C-->")
+    let final = createMermaidMarkdownTransform(options: MermaidMarkdownTransformOptions())
+    let streaming = createMermaidMarkdownTransform(options: MermaidMarkdownTransformOptions(isStreaming: true))
+
+    #expect(final(invalid, 10) == invalid + "\n`Mermaid diagram not rendered: dropped, link has no target: \"C-->\"`  \n")
+    #expect(streaming(invalid, 10) == invalid)
+    #expect(streaming(invalid, 80).contains("│ C │"))
+}
+
+// v1.7.0 apps/p2/test/p2/tui-mermaid.test.ts:46: too wide or invalid diagrams keep their source and say why once complete.
+@Test func mermaidWithAnUnfinishedLinkCanRenderWithoutAnyCompleteLinks() {
+    let source = "Before\n\n" + mermaidMarkdown("graph TD\nA-->B") + "\n\nAfter\n"
+    let invalid = mermaidMarkdown("graph TD\nA-->")
+    let final = createMermaidMarkdownTransform(options: MermaidMarkdownTransformOptions())
+    let streaming = createMermaidMarkdownTransform(options: MermaidMarkdownTransformOptions(isStreaming: true))
+
+    #expect(streaming(source, 4) == source)
+    #expect(final(source, 4).contains("`Mermaid diagram not rendered: needs 5 columns, 4 available`  \n"))
+    let withWarning = invalid + "\n`Mermaid diagram not rendered: dropped, link has no target: \"A-->\"`  \n"
+    #expect(final(invalid, 80) == withWarning)
+    #expect(final(invalid, 4) == withWarning)
+    #expect(streaming(invalid, 80).contains("│ A │"))
+}
