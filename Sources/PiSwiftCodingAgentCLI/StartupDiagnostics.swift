@@ -1,5 +1,10 @@
 import PiSwiftCodingAgent
 
+/// v1.7.0 agent-session-services.ts: invalid models.json is one warning in runtime diagnostics.
+func modelsJsonDiagnostic(_ registry: ModelRegistry) -> ResourceDiagnostic? {
+    registry.getError().map { ResourceDiagnostic(type: "warning", message: "models.json error: \($0)") }
+}
+
 func extensionStartupDiagnostics(_ result: LoadExtensionsResult, inline: Bool = false) -> [ResourceDiagnostic] {
     result.warnings + result.errors.map {
         ResourceDiagnostic(type: "error", message: "Failed to load \(inline ? "inline extension" : "extension"): \($0.localizedDescription)")

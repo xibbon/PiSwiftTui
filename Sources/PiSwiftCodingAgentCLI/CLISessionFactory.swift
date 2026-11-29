@@ -84,6 +84,7 @@ func buildCLISession(
     constructionDiagnostics: [ResourceDiagnostic] = []
 ) async throws -> CLISessionBundle {
     var runtimeDiagnostics = constructionDiagnostics
+    if let diagnostic = modelsJsonDiagnostic(modelRegistry) { runtimeDiagnostics.append(diagnostic) }
     var initialThinking = requestedThinking
     var skillsSettings = settingsManager.getSkillsSettings()
     if parsed.noSkills == true {

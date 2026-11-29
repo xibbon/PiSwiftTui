@@ -141,7 +141,7 @@ struct PT0SessionAndWarmingTests {
     @Test func consecutiveWarmNoticesMergeAndAnotherRowBreaksTheRun() throws {
         let session = t3aSession()
         defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.cacheWarming, shown: true)
         let mode = InteractiveMode(session: session, version: "PT0")
         let usage = Usage(input: 1, output: 0, cacheRead: 0, cacheWrite: 0,
                           totalTokens: 1, cost: UsageCost(total: 0.125))
@@ -165,7 +165,7 @@ struct PT0SessionAndWarmingTests {
     @Test func rebuiltTranscriptMergesWarmNotices() {
         let session = t3aSession()
         defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.cacheWarming, shown: true)
         let usage = Usage(input: 1, output: 0, cacheRead: 0, cacheWrite: 0,
                           totalTokens: 1, cost: UsageCost(total: 0.125))
         _ = session.sessionManager.appendUsage("cache_warm", "test", "test", usage, note: "test")

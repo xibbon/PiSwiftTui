@@ -51,7 +51,6 @@ func runFirstTimeSetupIfNeeded(
     }
 
     if let result {
-        settingsManager.setTheme(result.themeName)
         settingsManager.setEnableAnalytics(result.shareAnalytics)
     }
     return true
@@ -63,9 +62,6 @@ func presentFirstTimeSetup(settingsManager: SettingsManager) async -> FirstTimeS
             await prepareStartupTheme(settingsManager)
             let ui = TUI(terminal: ProcessTerminal(), showHardwareCursor: settingsManager.getShowHardwareCursor(), logDirectory: getAgentDir())
             ui.setClearOnShrink(getClearOnShrink(cwd: FileManager.default.currentDirectoryPath, agentDir: getAgentDir(), loadProjectSettings: false))
-            ui.start()
-            var previewTheme = "system"
-            _ = setTheme(previewTheme, enableWatcher: false)
             var resolved = false
 
             let finish: (FirstTimeSetupResult?) -> Void = { result in
@@ -77,12 +73,6 @@ func presentFirstTimeSetup(settingsManager: SettingsManager) async -> FirstTimeS
             }
 
             let component = FirstTimeSetupComponent(
-                onThemePreview: { themeName in
-                    previewTheme = themeName
-                    _ = setTheme(themeName, enableWatcher: false)
-                    ui.invalidate()
-                    ui.requestRender()
-                },
                 onSubmit: { result in
                     finish(result)
                 },
@@ -93,10 +83,7 @@ func presentFirstTimeSetup(settingsManager: SettingsManager) async -> FirstTimeS
 
             ui.addChild(component)
             ui.setFocus(component)
-            ui.requestRender()
-            queryStartupTerminalColors(ui) {
-                _ = setTheme(previewTheme, enableWatcher: false)
-            }
+            startStartupTui(ui, settingsManager: settingsManager)
         }
     }
 }

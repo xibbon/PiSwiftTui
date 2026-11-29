@@ -44,7 +44,7 @@ private func selectorConfig() -> SettingsConfig {
         thinkingLevel: .high, availableThinkingLevels: [.off, .minimal, .low, .medium, .high, .xhigh, .max],
         currentTheme: "dark", availableThemes: ["dark", "light", "other"], hideThinkingBlock: false,
         // Upstream v1.0.0: quietStartup now uses QuietStartup.
-        showCacheMissNotices: true, collapseChangelog: false, quietStartup: .off, doubleEscapeAction: "tree",
+        notices: NoticeSettings(cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true), collapseChangelog: false, quietStartup: .off, doubleEscapeAction: "tree",
         editorPaddingX: 0, autocompleteMaxVisible: 5, tuiMode: .regular, fullscreenScrollbar: .auto,
         mouseWheelStep: 1, mermaidEnabled: true, mermaidRenderWhileStreaming: true, latexEnabled: false, outputPad: 1)
 }
@@ -54,7 +54,7 @@ private func selectorCallbacks() -> SettingsCallbacks {
     SettingsCallbacks(onAutoCompactChange: { _ in }, onShowImagesChange: { _ in }, onAutoResizeImagesChange: { _ in },
         onBlockImagesChange: { _ in }, onEnableSkillCommandsChange: { _ in }, onSteeringModeChange: { _ in },
         onFollowUpModeChange: { _ in }, onTransportChange: { _ in }, onThinkingLevelChange: { _ in },
-        onThemeChange: { _ in }, onHideThinkingBlockChange: { _ in }, onShowCacheMissNoticesChange: { _ in },
+        onThemeChange: { _ in }, onHideThinkingBlockChange: { _ in }, onNoticeChange: { _, _ in },
         onCollapseChangelogChange: { _ in }, onQuietStartupChange: { _ in }, onDoubleEscapeActionChange: { _ in },
         onEditorPaddingXChange: { _ in }, onAutocompleteMaxVisibleChange: { _ in }, onTuiModeChange: { _ in },
         onFullscreenScrollbarChange: { _ in }, onMouseWheelStepChange: { _ in }, onMermaidEnabledChange: { _ in },
@@ -65,6 +65,30 @@ private func selectorCallbacks() -> SettingsCallbacks {
 @Suite("v0.85 selectors", .serialized)
 struct SelectorV085Tests {
     init() { setKeybindings(TUIKeybindingsManager()) }
+
+    // v1.7.0 settings-selector.test.ts: toggles individual notices in the notices submenu.
+    @Test func togglesIndividualNoticesInTheNoticesSubmenu() {
+        var changes: [(NoticeKey, Bool)] = []
+        var callbacks = selectorCallbacks()
+        callbacks.onNoticeChange = { changes.append(($0, $1)) }
+        let selector = SettingsSelectorComponent(config: selectorConfig(), callbacks: callbacks)
+        let list = selector.getSettingsList()
+        list.selectItem(id: "notices")
+        list.handleInput("\r")
+        let output = selectorText(selector)
+        #expect(output.contains("Cache misses"))
+        #expect(output.contains("Reasoning drops"))
+        for _ in 0..<3 { list.handleInput("\u{001B}[B") }
+        list.handleInput("\r")
+        #expect(changes.count == 1)
+        #expect(changes.first?.0 == .reasoningDrops)
+        #expect(changes.first?.1 == false)
+        list.handleInput("\u{001B}")
+        list.handleInput("\r")
+        for _ in 0..<3 { list.handleInput("\u{001B}[B") }
+        list.handleInput("\r")
+        #expect(changes.map(\.1) == [false, true])
+    }
 
     @Test func thinkingKeepsCurrentMarkerWhileBrowsing() {
         let selector = ThinkingSelectorComponent(currentLevel: .medium, availableLevels: [.medium, .high], onSelect: { _ in }, onCancel: {})

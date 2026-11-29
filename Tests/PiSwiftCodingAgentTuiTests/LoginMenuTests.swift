@@ -43,6 +43,21 @@ private func loginMenuRow(_ source: ProviderAuthStatus, oauth: Bool = false) -> 
     #expect(!output.contains("✓ configured"))
 }
 
+// v1.7.0 oauth-selector.test.ts: shows a stored credential that does not resolve.
+@Test @MainActor func loginSelectorShowsStoredCredentialThatDoesNotResolve() {
+    let provider = LoginProviderInfo(id: "deepseek", name: "DeepSeek",
+        apiKey: ApiKeyAuthMethod(name: "API key", envVars: []))
+    let options = getLoginProviderOptions([provider], authStatus: { _ in
+        ProviderAuthStatus(configured: false, source: "stored")
+    })
+    let selector = OAuthSelectorComponent(mode: .login, providers: options,
+        onSelect: { _, _ in }, onCancel: {})
+    let output = loginMenuPlain(selector.render(width: 120).joined(separator: "\n"))
+    #expect(output.contains("DeepSeek • stored key did not resolve"))
+    #expect(!output.contains("not configured"))
+    #expect(formatAuthSelectorProviderStatus(options[0]).contains(theme.fg(.error, "stored key did not resolve")))
+}
+
 @Test func loginSelectorShowsOAuthInApiKeySelector() {
     let row = loginMenuRow(ProviderAuthStatus(configured: true, source: "stored"), oauth: true)
     #expect(loginMenuPlain(formatAuthSelectorProviderStatus(row)) == " • subscription configured")

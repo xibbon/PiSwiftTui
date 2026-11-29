@@ -131,11 +131,12 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
 
         if let listModelsOption = parsed.listModels {
             reportStartupDiagnostics(startupSettingsDiagnostics)
+            _ = await modelRegistry.refresh(ModelsRefreshOptions(allowNetwork: false))
             switch listModelsOption {
             case .all:
-                await listModels(modelRegistry, nil)
+                await listModelsForCLI(modelRegistry, nil)
             case .search(let pattern):
-                await listModels(modelRegistry, pattern)
+                await listModelsForCLI(modelRegistry, pattern)
             }
             return
         }
@@ -330,6 +331,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             shouldPrintMessages
         )
         let modelDiagnostics = initialScopeDiagnostics + initialSelection.diagnostics
+            + (modelsJsonDiagnostic(modelRegistry).map { [$0] } ?? [])
         let initialDiagnostics = (isInteractive ? [] : startupSettingsDiagnostics) + modelDiagnostics
         if initialSelection.diagnostics.contains(where: { $0.type == "error" }) {
             reportStartupDiagnostics(deduplicateDiagnostics(startupSettingsDiagnostics + modelDiagnostics))

@@ -153,7 +153,7 @@ struct UIParityV100Tests {
             onAutoResizeImagesChange: { _ in }, onBlockImagesChange: { _ in }, onEnableSkillCommandsChange: { _ in },
             onSteeringModeChange: { _ in }, onFollowUpModeChange: { _ in }, onTransportChange: { _ in },
             onThinkingLevelChange: { _ in }, onThemeChange: { _ in }, onHideThinkingBlockChange: { _ in },
-            onShowCacheMissNoticesChange: { _ in }, onCollapseChangelogChange: { _ in },
+            onNoticeChange: { _, _ in }, onCollapseChangelogChange: { _ in },
             onQuietStartupChange: { value in changes.append(value); settings.setQuietStartup(value) },
             onDoubleEscapeActionChange: { _ in }, onEditorPaddingXChange: { _ in },
             onAutocompleteMaxVisibleChange: { _ in }, onTuiModeChange: { _ in }, onFullscreenScrollbarChange: { _ in },
@@ -162,7 +162,7 @@ struct UIParityV100Tests {
         let config = SettingsConfig(autoCompact: true, showImages: true, autoResizeImages: true, blockImages: false,
             enableSkillCommands: true, steeringMode: "all", followUpMode: "all", transport: .sse,
             thinkingLevel: .off, availableThinkingLevels: [.off], availableThemes: ["dark"], hideThinkingBlock: false,
-            showCacheMissNotices: true, collapseChangelog: false, quietStartup: .off, doubleEscapeAction: "tree",
+            notices: NoticeSettings(cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true), collapseChangelog: false, quietStartup: .off, doubleEscapeAction: "tree",
             editorPaddingX: 0, autocompleteMaxVisible: 5, tuiMode: .fullscreen, fullscreenScrollbar: .auto,
             mouseWheelStep: 1, mermaidEnabled: true, mermaidRenderWhileStreaming: true, latexEnabled: false, outputPad: 1)
         let selector = SettingsSelectorComponent(config: config, callbacks: callbacks)

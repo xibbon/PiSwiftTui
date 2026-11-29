@@ -11,7 +11,7 @@ import Testing
         SettingsConfig(autoCompact: true, showImages: true, autoResizeImages: true, blockImages: false,
             enableSkillCommands: true, steeringMode: "all", followUpMode: "all", transport: .sse,
             thinkingLevel: .high, availableThinkingLevels: [.off, .high], availableThemes: ["dark"],
-            hideThinkingBlock: false, showCacheMissNotices: true, collapseChangelog: false, quietStartup: .off,
+            hideThinkingBlock: false, notices: NoticeSettings(cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true), collapseChangelog: false, quietStartup: .off,
             doubleEscapeAction: "tree", editorPaddingX: 0, autocompleteMaxVisible: 5,
             tuiMode: .regular, fullscreenScrollbar: .auto, mouseWheelStep: 1,
             mermaidEnabled: false, mermaidRenderWhileStreaming: false, latexEnabled: false, outputPad: 1)
@@ -22,7 +22,7 @@ import Testing
             onBlockImagesChange: { _ in }, onEnableSkillCommandsChange: { _ in }, onSteeringModeChange: { _ in },
             onFollowUpModeChange: { _ in }, onTransportChange: { _ in }, onSessionShareDestinationChange: onChange,
             onThinkingLevelChange: { _ in }, onThemeChange: { _ in }, onHideThinkingBlockChange: { _ in },
-            onShowCacheMissNoticesChange: { _ in }, onCollapseChangelogChange: { _ in }, onQuietStartupChange: { _ in },
+            onNoticeChange: { _, _ in }, onCollapseChangelogChange: { _ in }, onQuietStartupChange: { _ in },
             onDoubleEscapeActionChange: { _ in }, onEditorPaddingXChange: { _ in }, onAutocompleteMaxVisibleChange: { _ in },
             onTuiModeChange: { _ in }, onFullscreenScrollbarChange: { _ in }, onMouseWheelStepChange: { _ in },
             onMermaidEnabledChange: { _ in }, onMermaidRenderWhileStreamingChange: { _ in },

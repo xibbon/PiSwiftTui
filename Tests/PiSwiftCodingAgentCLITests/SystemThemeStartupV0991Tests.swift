@@ -69,7 +69,8 @@ struct SystemThemeStartupV0991Tests {
         let manager = SettingsManager.inMemory()
         initializeStartupTheme(manager)
         let ui = StartupColorProbe()
-        let component = FirstTimeSetupComponent(onThemePreview: { _ in }, onSubmit: { _ in }, onCancel: {})
+        // v1.7.0 startup-ui.ts:209-223 removes theme preview from first setup.
+        let component = FirstTimeSetupComponent(onSubmit: { _ in }, onCancel: {})
         let before = component.render(width: 100)
         var renders = 0
         let query = queryStartupTerminalColors(ui, onColors: { _ = setTheme("system") }, onRender: {

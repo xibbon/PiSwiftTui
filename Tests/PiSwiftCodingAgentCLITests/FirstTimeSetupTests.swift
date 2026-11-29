@@ -49,7 +49,8 @@ private func withFirstTimeSetupTempDirs(_ body: (String, String, String) async t
     ) == false)
 }
 
-@Test func firstTimeSetupPersistsThemeAndAnalyticsSelection() async throws {
+// v1.7.0 first-time-setup.test.ts: analytics is the only setup choice.
+@Test func firstTimeSetupPersistsAnalyticsSelection() async throws {
     await withFirstTimeSetupTempDirs { cwd, agentDir, settingsPath in
         let manager = SettingsManager.create(cwd, agentDir, projectTrusted: false)
         let shown = await runFirstTimeSetupIfNeeded(
@@ -58,13 +59,14 @@ private func withFirstTimeSetupTempDirs(_ body: (String, String, String) async t
             env: ["PI_EXPERIMENTAL": "1"],
             isInteractive: true,
             presenter: { _ in
-                FirstTimeSetupResult(themeName: "light", shareAnalytics: true)
+                FirstTimeSetupResult(shareAnalytics: true)
             }
         )
 
         #expect(shown == true)
         let reloaded = SettingsManager.create(cwd, agentDir, projectTrusted: false)
-        #expect(reloaded.getTheme() == "light")
+        // v1.7.0 startup-ui.ts:211: no theme is saved; the UI resolves nil as system.
+        #expect(reloaded.getTheme() == nil)
         #expect(reloaded.getEnableAnalytics() == true)
         #expect(reloaded.getTrackingId() != nil)
     }
@@ -95,7 +97,7 @@ private func withFirstTimeSetupTempDirs(_ body: (String, String, String) async t
             env: ["PI_EXPERIMENTAL": "1"],
             isInteractive: false,
             presenter: { _ in
-                FirstTimeSetupResult(themeName: "light", shareAnalytics: true)
+                FirstTimeSetupResult(shareAnalytics: true)
             }
         )
 

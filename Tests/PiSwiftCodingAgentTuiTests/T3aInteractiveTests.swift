@@ -46,7 +46,7 @@ func t3aSession(model: Model = t3aModel(), manager: SessionManager = .inMemory("
             enableSkillCommands: true, steeringMode: "all", followUpMode: "all", transport: .sse,
             thinkingLevel: .high, availableThinkingLevels: [.off, .high], currentTheme: "dark", availableThemes: ["dark"],
             // Upstream v1.0.0: quietStartup now uses QuietStartup.
-            hideThinkingBlock: false, showCacheMissNotices: true, collapseChangelog: false, quietStartup: .off,
+            hideThinkingBlock: false, notices: NoticeSettings(cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true), collapseChangelog: false, quietStartup: .off,
             doubleEscapeAction: "tree", editorPaddingX: 0, autocompleteMaxVisible: 5,
             tuiMode: .fullscreen, fullscreenScrollbar: .auto, mouseWheelStep: 1,
             mermaidEnabled: false, mermaidRenderWhileStreaming: false, latexEnabled: false, outputPad: 1)
@@ -56,7 +56,7 @@ func t3aSession(model: Model = t3aModel(), manager: SessionManager = .inMemory("
         SettingsCallbacks(onAutoCompactChange: { _ in }, onShowImagesChange: { _ in }, onAutoResizeImagesChange: { _ in },
             onBlockImagesChange: { _ in }, onEnableSkillCommandsChange: { _ in }, onSteeringModeChange: { _ in },
             onFollowUpModeChange: { _ in }, onTransportChange: { _ in }, onThinkingLevelChange: { _ in }, onThemeChange: { _ in },
-            onHideThinkingBlockChange: { _ in }, onShowCacheMissNoticesChange: { _ in }, onCollapseChangelogChange: { _ in },
+            onHideThinkingBlockChange: { _ in }, onNoticeChange: { _, _ in }, onCollapseChangelogChange: { _ in },
             onQuietStartupChange: { _ in }, onDoubleEscapeActionChange: { _ in }, onEditorPaddingXChange: { _ in },
             onAutocompleteMaxVisibleChange: { _ in }, onTuiModeChange: { _ in }, onFullscreenScrollbarChange: { _ in },
             onMouseWheelStepChange: { _ in }, onMermaidEnabledChange: { _ in }, onMermaidRenderWhileStreamingChange: { _ in },

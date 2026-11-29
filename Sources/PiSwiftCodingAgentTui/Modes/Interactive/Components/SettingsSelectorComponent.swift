@@ -30,7 +30,7 @@ public struct SettingsConfig: Sendable {
     public var currentTheme: String
     public var availableThemes: [String]
     public var hideThinkingBlock: Bool
-    public var showCacheMissNotices: Bool
+    public var notices: NoticeSettings
     public var collapseChangelog: Bool
     public var quietStartup: QuietStartup
     public var doubleEscapeAction: String
@@ -69,7 +69,7 @@ public struct SettingsConfig: Sendable {
         currentTheme: String = "system",
         availableThemes: [String],
         hideThinkingBlock: Bool,
-        showCacheMissNotices: Bool,
+        notices: NoticeSettings,
         collapseChangelog: Bool,
         quietStartup: QuietStartup,
         doubleEscapeAction: String,
@@ -106,7 +106,7 @@ public struct SettingsConfig: Sendable {
         self.currentTheme = currentTheme
         self.availableThemes = availableThemes
         self.hideThinkingBlock = hideThinkingBlock
-        self.showCacheMissNotices = showCacheMissNotices
+        self.notices = notices
         self.collapseChangelog = collapseChangelog
         self.quietStartup = quietStartup
         self.doubleEscapeAction = doubleEscapeAction
@@ -146,7 +146,7 @@ public struct SettingsCallbacks {
     public var onThemeChange: (String) -> Void
     public var onThemePreview: ((String) -> Void)?
     public var onHideThinkingBlockChange: (Bool) -> Void
-    public var onShowCacheMissNoticesChange: (Bool) -> Void
+    public var onNoticeChange: (NoticeKey, Bool) -> Void
     public var onCollapseChangelogChange: (Bool) -> Void
     public var onQuietStartupChange: (QuietStartup) -> Void
     public var onDoubleEscapeActionChange: (String) -> Void
@@ -181,7 +181,7 @@ public struct SettingsCallbacks {
         onThemeChange: @escaping (String) -> Void,
         onThemePreview: ((String) -> Void)? = nil,
         onHideThinkingBlockChange: @escaping (Bool) -> Void,
-        onShowCacheMissNoticesChange: @escaping (Bool) -> Void,
+        onNoticeChange: @escaping (NoticeKey, Bool) -> Void,
         onCollapseChangelogChange: @escaping (Bool) -> Void,
         onQuietStartupChange: @escaping (QuietStartup) -> Void,
         onDoubleEscapeActionChange: @escaping (String) -> Void,
@@ -214,7 +214,7 @@ public struct SettingsCallbacks {
         self.onThemeChange = onThemeChange
         self.onThemePreview = onThemePreview
         self.onHideThinkingBlockChange = onHideThinkingBlockChange
-        self.onShowCacheMissNoticesChange = onShowCacheMissNoticesChange
+        self.onNoticeChange = onNoticeChange
         self.onCollapseChangelogChange = onCollapseChangelogChange
         self.onQuietStartupChange = onQuietStartupChange
         self.onDoubleEscapeActionChange = onDoubleEscapeActionChange
@@ -238,6 +238,20 @@ public struct SettingsCallbacks {
 @MainActor
 private final class SettingsSubmenuState { var isOpen = false }
 
+@MainActor
+private final class NoticeSubmenuState {
+    var notices: NoticeSettings
+    init(_ notices: NoticeSettings) { self.notices = notices }
+    func set(_ key: NoticeKey, shown: Bool) {
+        switch key {
+        case .cacheMisses: notices.cacheMisses = shown
+        case .cacheWarming: notices.cacheWarming = shown
+        case .compactionCosts: notices.compactionCosts = shown
+        case .reasoningDrops: notices.reasoningDrops = shown
+        }
+    }
+}
+
 public final class SettingsSelectorComponent: Container, MouseFocusOwner, SystemCursorAware {
     public override var capturesViewportInput: Bool { true }
     private let submenuState: SettingsSubmenuState
@@ -249,6 +263,7 @@ public final class SettingsSelectorComponent: Container, MouseFocusOwner, System
     public init(config: SettingsConfig, callbacks: SettingsCallbacks) {
         let submenuState = SettingsSubmenuState()
         self.submenuState = submenuState
+        let noticeState = NoticeSubmenuState(config.notices)
         let overrideState = ModelThinkingOverrideState(config.modelThinkingLevels)
         let supportsImages = getCapabilities().images != nil
 
@@ -303,11 +318,20 @@ public final class SettingsSelectorComponent: Container, MouseFocusOwner, System
                 values: ["true", "false"]
             ),
             SettingItem(
-                id: "show-cache-miss-notices",
-                label: "Show cache miss notices",
-                description: "Show transcript notices for cache costs and provider recovery diagnostics",
-                currentValue: config.showCacheMissNotices ? "true" : "false",
-                values: ["true", "false"]
+                id: "notices",
+                label: "Notices",
+                description: "Notices about cache misses, cache warming, compaction costs and dropped reasoning",
+                currentValue: "configure",
+                submenu: { _, done in
+                    submenuState.isOpen = true
+                    return NoticeSettingsSubmenu(notices: noticeState.notices, onChange: { key, shown in
+                        noticeState.set(key, shown: shown)
+                        callbacks.onNoticeChange(key, shown)
+                    }) {
+                        submenuState.isOpen = false
+                        done(nil)
+                    }
+                }
             ),
             SettingItem(
                 id: "collapse-changelog",
@@ -520,8 +544,6 @@ public final class SettingsSelectorComponent: Container, MouseFocusOwner, System
                     }
                 case "hide-thinking":
                     callbacks.onHideThinkingBlockChange(newValue == "true")
-                case "show-cache-miss-notices":
-                    callbacks.onShowCacheMissNoticesChange(newValue == "true")
                 case "collapse-changelog":
                     callbacks.onCollapseChangelogChange(newValue == "true")
                 case "quiet-startup":
@@ -585,6 +607,37 @@ public final class SettingsSelectorComponent: Container, MouseFocusOwner, System
         if data == " " && !submenuState.isOpen { return }
         settingsList.handleInput(data)
     }
+}
+
+/// v1.7.0 settings-selector.ts:139-173,622-650: four independent notice switches.
+public final class NoticeSettingsSubmenu: Container, SystemCursorAware {
+    private let list: SettingsList
+    public var usesSystemCursor: Bool = false {
+        didSet { list.usesSystemCursor = usesSystemCursor }
+    }
+
+    public init(notices: NoticeSettings, onChange: @escaping (NoticeKey, Bool) -> Void,
+                onCancel: @escaping () -> Void) {
+        let entries: [(NoticeKey, String, String, Bool)] = [
+            (.cacheMisses, "Cache misses", "Show a notice when a response re-bills a significant part of the prompt cache", notices.cacheMisses ?? false),
+            (.cacheWarming, "Cache warming", "Show the cost of cache warming requests", notices.cacheWarming ?? false),
+            (.compactionCosts, "Compaction costs", "Show the cost of compactions and branch summaries", notices.compactionCosts ?? false),
+            (.reasoningDrops, "Reasoning drops", "Show a notice when a provider drops reasoning items from a request", notices.reasoningDrops ?? false),
+        ]
+        list = SettingsList(items: entries.map { key, label, description, shown in
+            SettingItem(id: key.rawValue, label: label, description: description,
+                        currentValue: shown ? "true" : "false", values: ["true", "false"])
+        }, maxVisible: 4, theme: getSettingsListTheme(), onChange: { id, value in
+            if let key = NoticeKey(rawValue: id) { onChange(key, value == "true") }
+        }, onCancel: onCancel)
+        super.init()
+        addChild(DynamicBorder())
+        addChild(list)
+        addChild(DynamicBorder())
+    }
+
+    public func getSettingsList() -> SettingsList { list }
+    public override func handleInput(_ keyData: String) { list.handleInput(keyData) }
 }
 
 @MainActor

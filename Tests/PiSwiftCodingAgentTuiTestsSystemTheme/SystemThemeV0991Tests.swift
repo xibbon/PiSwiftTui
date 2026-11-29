@@ -270,32 +270,54 @@ struct SystemThemeV0991Tests {
         #expect(builds == 2)
     }
 
-    @Test func firstSetupStartsWithSystemAndReturnsAThemeName() {
+    // v1.7.0 first-time-setup.ts: one analytics step; default theme stays system.
+    @Test func firstSetupShowsAnalyticsAndKeepsSystemTheme() {
         defer { resetTerminalThemeState() }
-        var previews: [String] = []
         var result: FirstTimeSetupResult?
-        let setup = FirstTimeSetupComponent(onThemePreview: { previews.append($0) }, onSubmit: { result = $0 }, onCancel: {})
+        let setup = FirstTimeSetupComponent(onSubmit: { result = $0 }, onCancel: {})
+        let raw = setup.render(width: 100).joined(separator: "\n")
+        if supportsPiLogo() {
+            let logo = piLogoLines()
+            #expect(raw.contains(logo.top))
+            #expect(raw.contains(logo.bottom))
+        } else {
+            #expect(raw.contains(piWordmark()))
+        }
         let text = setup.render(width: 100).map(stripAnsi).joined(separator: "\n")
-        #expect(text.contains("→ System (matches your terminal colors)"))
-        #expect(!text.contains("Detected system appearance"))
-        #expect(text.range(of: "System")!.lowerBound < text.range(of: "Dark")!.lowerBound)
-        setup.handleInput("j"); setup.handleInput("k")
-        #expect(previews == ["dark", "system"])
-        setup.handleInput("\r"); setup.handleInput("\r")
-        #expect(result == FirstTimeSetupResult(themeName: "system", shareAnalytics: true))
+        #expect(text.contains("Opt-in to anonymous usage data sharing?"))
+        #expect(text.contains("→ Share anonymous usage data"))
+        #expect(!text.contains("Pick a theme."))
+        setup.handleInput("\r")
+        #expect(result == FirstTimeSetupResult(shareAnalytics: true))
     }
 
-    @Test func firstSetupRebuildsBothStepsOnInvalidation() {
+    @Test func firstSetupRebuildsAnalyticsOnInvalidation() {
         defer { resetTerminalThemeState() }
-        let setup = FirstTimeSetupComponent(onThemePreview: { _ in }, onSubmit: { _ in }, onCancel: {})
+        let setup = FirstTimeSetupComponent(onSubmit: { _ in }, onCancel: {})
         let before = setup.render(width: 100)
         initTheme("light"); setup.invalidate()
         #expect(setup.render(width: 100) != before)
         #expect(setup.render(width: 100).joined().contains(theme.getFgAnsi(.accent)))
-        setup.handleInput("\r")
         let analytics = setup.render(width: 100)
         initTheme("dark"); setup.invalidate()
         #expect(setup.render(width: 100) != analytics)
+    }
+
+    // v1.7.0 first-time-setup.test.ts: submits analytics opt-out after moving down.
+    @Test func firstSetupSubmitsAnalyticsOptOut() {
+        var result: FirstTimeSetupResult?
+        let setup = FirstTimeSetupComponent(onSubmit: { result = $0 }, onCancel: {})
+        setup.handleInput("j")
+        setup.handleInput("\r")
+        #expect(result == FirstTimeSetupResult(shareAnalytics: false))
+    }
+
+    // v1.7.0 first-time-setup.test.ts: cancels on escape.
+    @Test func firstSetupCancelsOnEscape() {
+        var cancels = 0
+        let setup = FirstTimeSetupComponent(onSubmit: { _ in }, onCancel: { cancels += 1 })
+        setup.handleInput("\u{001B}")
+        #expect(cancels == 1)
     }
 
     @Test func logoUsesFixedBrandColorsAndTheEffectiveMode() {
@@ -442,7 +464,7 @@ private func systemSettingsConfig() -> SettingsConfig {
         thinkingLevel: .high, availableThinkingLevels: [.off, .high],
         availableThemes: ["dark", "light", "other", "system"], hideThinkingBlock: false,
         // Upstream v1.0.0: quietStartup now uses QuietStartup.
-        showCacheMissNotices: true, collapseChangelog: false, quietStartup: .off, doubleEscapeAction: "tree",
+        notices: NoticeSettings(cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true), collapseChangelog: false, quietStartup: .off, doubleEscapeAction: "tree",
         editorPaddingX: 0, autocompleteMaxVisible: 5, tuiMode: .regular, fullscreenScrollbar: .auto,
         mouseWheelStep: 1, mermaidEnabled: true, mermaidRenderWhileStreaming: true, latexEnabled: false, outputPad: 1)
 }
@@ -452,7 +474,7 @@ private func systemSettingsCallbacks() -> SettingsCallbacks {
     SettingsCallbacks(onAutoCompactChange: { _ in }, onShowImagesChange: { _ in }, onAutoResizeImagesChange: { _ in },
         onBlockImagesChange: { _ in }, onEnableSkillCommandsChange: { _ in }, onSteeringModeChange: { _ in },
         onFollowUpModeChange: { _ in }, onTransportChange: { _ in }, onThinkingLevelChange: { _ in },
-        onThemeChange: { _ in }, onHideThinkingBlockChange: { _ in }, onShowCacheMissNoticesChange: { _ in },
+        onThemeChange: { _ in }, onHideThinkingBlockChange: { _ in }, onNoticeChange: { _, _ in },
         onCollapseChangelogChange: { _ in }, onQuietStartupChange: { _ in }, onDoubleEscapeActionChange: { _ in },
         onEditorPaddingXChange: { _ in }, onAutocompleteMaxVisibleChange: { _ in }, onTuiModeChange: { _ in },
         onFullscreenScrollbarChange: { _ in }, onMouseWheelStepChange: { _ in }, onMermaidEnabledChange: { _ in },

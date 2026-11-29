@@ -28,10 +28,12 @@ public enum AuthSelectorMethod: Sendable {
 public struct AuthSelectorStatus: Sendable, Equatable {
     public let type: AuthType
     public let source: String?
+    public let unresolved: Bool
 
-    public init(type: AuthType, source: String? = nil) {
+    public init(type: AuthType, source: String? = nil, unresolved: Bool = false) {
         self.type = type
         self.source = source
+        self.unresolved = unresolved
     }
 }
 
@@ -76,6 +78,7 @@ public func authSelectorStatusSource(_ status: ProviderAuthStatus) -> String? {
 
 public func formatAuthSelectorProviderStatus(_ provider: AuthSelectorProvider) -> String {
     guard let status = provider.status else { return theme.fg(.muted, " • not configured") }
+    if status.unresolved { return theme.fg(.muted, " • ") + theme.fg(.error, "stored key did not resolve") }
     if status.type != provider.authType {
         return theme.fg(.muted, " • ") + theme.fg(.warning,
             "\(formatAuthSelectorProviderType(status.type, subscription: provider.subscription)) configured")
@@ -93,9 +96,14 @@ public func getLoginProviderOptions(_ providers: [LoginProviderInfo], authType: 
     var options: [AuthSelectorProvider] = []
     for provider in providers {
         let rawStatus = authStatus(provider.id)
-        let status = rawStatus.configured
-            ? AuthSelectorStatus(type: isUsingOAuth(provider.id) ? .oauth : .apiKey, source: authSelectorStatusSource(rawStatus))
-            : nil
+        let status: AuthSelectorStatus? = if rawStatus.configured {
+            AuthSelectorStatus(type: isUsingOAuth(provider.id) ? .oauth : .apiKey,
+                               source: authSelectorStatusSource(rawStatus))
+        } else if rawStatus.source == "stored" {
+            AuthSelectorStatus(type: .apiKey, unresolved: true)
+        } else {
+            nil
+        }
         let subscription = provider.oauth?.isSubscription == true
         if (authType == nil || authType == .oauth), let oauth = provider.oauth, oauth.available {
             options.append(AuthSelectorProvider(id: provider.id, name: provider.name, authType: .oauth,

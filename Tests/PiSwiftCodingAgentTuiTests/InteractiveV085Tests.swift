@@ -126,17 +126,18 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
         #expect(mode.chatContainer.render(width: 120).joined().contains("pending output"))
     }
 
-    @Test("shows Anthropic thinking drops when cache miss notices are enabled")
+    // v1.7.0 interactive-mode-assistant-diagnostics.test.ts: reasoning drop notice gate.
+    @Test("shows Anthropic thinking drops when reasoning drop notices are enabled")
     func diagnosticsRespectSettingAndSurviveRebuild() {
         let session = portSession(); defer { session.dispose() }
         let tui = TUI(terminal: PortTerminal())
         let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
         let mode = InteractiveMode(session: session, tui: tui, editor: editor)
         let message = diagnosticMessage()
-        session.settingsManager.setShowCacheMissNotices(false)
+        session.settingsManager.setNotice(.reasoningDrops, shown: false)
         mode.maybeShowAssistantDiagnostics(message)
         #expect(mode.chatContainer.children.isEmpty)
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.reasoningDrops, shown: true)
         mode.maybeShowAssistantDiagnostics(message)
         let expected = "Anthropic dropped 1 thinking block: prefix_binding_mismatch (details in session)"
         #expect(mode.chatContainer.render(width: 160).joined().contains(expected))
@@ -165,6 +166,23 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
         #expect(summaryCostNotice(usage: Usage(input: 2, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 2), branch: true) == "Branch summary: 2 tokens billed")
     }
 
+    // v1.7.0 interactive-mode-compaction.test.ts: uses the compaction cost notice setting.
+    @Test func compactionCostGateIsIndependentOfCacheMisses() {
+        let session = portSession(); defer { session.dispose() }
+        let mode = InteractiveMode(session: session, version: "test")
+        let usage = Usage(input: 10, output: 20, cacheRead: 30, cacheWrite: 40,
+                          totalTokens: 100, cost: UsageCost(total: 0.125))
+        session.settingsManager.setNotice(.cacheMisses, shown: true)
+        mode.addSummaryCostNotice(usage)
+        #expect(mode.chatContainer.children.isEmpty)
+        session.settingsManager.setNotice(.compactionCosts, shown: true)
+        mode.addSummaryCostNotice(usage)
+        mode.addSummaryCostNotice(usage, branch: true)
+        let output = mode.chatContainer.render(width: 160).joined(separator: "\n")
+        #expect(output.contains("Compaction: 100 tokens billed"))
+        #expect(output.contains("Branch summary: 100 tokens billed"))
+    }
+
     @Test func contextEntriesKeepLatestCompactionAndRetainedBranch() {
         let manager = SessionManager.inMemory("/tmp")
         _ = manager.appendMessage(.user(UserMessage(content: .text("old"))))
@@ -180,7 +198,7 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
     @Test("does not repeat unchanged Anthropic thinking drops")
     func thinkingDropNoticeSuppressesCumulativeRepeat() {
         let session = portSession(); defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.reasoningDrops, shown: true)
         let mode = InteractiveMode(session: session, version: "test")
         let first = diagnosticMessage()
         _ = session.sessionManager.appendMessage(.assistant(first))
@@ -200,7 +218,7 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
     @Test("shows OpenAI reasoning removals with their reasons")
     func openAIReasoningReasons() {
         let session = portSession(); defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.reasoningDrops, shown: true)
         let mode = InteractiveMode(session: session, version: "test")
         _ = session.sessionManager.appendMessage(.assistant(diagnosticMessage(count: 3)))
         let current = openAIReasoningMessage(count: 2,
@@ -214,7 +232,7 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
     @Test("shows OpenAI reasoning removals only when new items are removed")
     func openAIReasoningCumulativeCounts() {
         let session = portSession(); defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.reasoningDrops, shown: true)
         let mode = InteractiveMode(session: session, version: "test")
         let previous = openAIReasoningMessage(count: 2, reasons: ["prefix_mismatch"], timestamp: 1)
         _ = session.sessionManager.appendMessage(.assistant(previous))
@@ -256,7 +274,8 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
 
     @Test func replayRendersPersistedCacheWarmingUsageOnce() {
         let session = portSession(); defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        // v1.7.0 interactive-mode.ts: cache warming uses its own notice key.
+        session.settingsManager.setNotice(.cacheWarming, shown: true)
         let usage = Usage(input: 1, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 1, cost: UsageCost(total: 0.002))
         _ = session.sessionManager.appendUsage("cache_warm", "anthropic", "test", usage, note: "test")
         let tui = TUI(terminal: PortTerminal())
@@ -341,7 +360,7 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
 
     @Test func completedCompactionRendersRetainedMessagesThenSummaryAndCost() throws {
         let session = portSession(); defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.compactionCosts, shown: true)
         let manager = session.sessionManager
         _ = manager.appendMessage(.user(UserMessage(content: .text("discarded"))))
         let keep = manager.appendMessage(.user(UserMessage(content: .text("retained"))))
@@ -357,14 +376,14 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
         let retained = try #require(output.range(of: "retained"))
         let summary = try #require(output.range(of: "[compaction]"))
         #expect(retained.lowerBound < summary.lowerBound)
-        session.settingsManager.setShowCacheMissNotices(false)
+        session.settingsManager.setNotice(.compactionCosts, shown: false)
         mode.renderInitialMessages()
         #expect(!mode.chatContainer.render(width: 160).joined().contains("tokens billed"))
     }
 
     @Test func branchSummaryCostSurvivesRebuild() {
         let session = portSession(); defer { session.dispose() }
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.compactionCosts, shown: true)
         _ = session.sessionManager.appendBranchSummary("from", "branch", usage: Usage(input: 3, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 3))
         let tui = TUI(terminal: PortTerminal())
         let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())

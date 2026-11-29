@@ -2583,14 +2583,14 @@ public final class InteractiveMode {
 
     @MainActor
     func addSummaryCostNotice(_ usage: Usage, branch: Bool = false) {
-        guard session?.settingsManager.getShowCacheMissNotices() == true else { return }
+        guard session?.settingsManager.getNotices().compactionCosts == true else { return }
         chatContainer.addChild(Spacer(1))
         chatContainer.addChild(ThemedText({ theme.fg(.warning, summaryCostNotice(usage: usage, branch: branch)) }, paddingX: 1, paddingY: 0))
     }
 
     @MainActor
     func addCacheWarmingUsage(_ entry: UsageEntry) {
-        guard session?.settingsManager.getShowCacheMissNotices() == true else { return }
+        guard session?.settingsManager.getNotices().cacheWarming == true else { return }
         if let previous = cacheWarmingNotice,
            chatContainer.children.last === previous.component,
            previous.note == entry.note {
@@ -2606,13 +2606,13 @@ public final class InteractiveMode {
     }
 
     func maybeShowAssistantDiagnostics(_ message: AssistantMessage) {
-        guard session?.settingsManager.getShowCacheMissNotices() == true else { return }
+        guard session?.settingsManager.getNotices().reasoningDrops == true else { return }
         guard let notice = session?.sessionManager.newThinkingDropNotice(for: message) else { return }
         addThinkingDropNotice(notice)
     }
 
     private func addThinkingDropNotice(_ notice: ThinkingDropNotice) {
-        guard session?.settingsManager.getShowCacheMissNotices() == true else { return }
+        guard session?.settingsManager.getNotices().reasoningDrops == true else { return }
         chatContainer.addChild(Spacer(1))
         chatContainer.addChild(ThemedText({ theme.fg(.warning, notice.text) }, paddingX: 1, paddingY: 0))
     }
@@ -4076,7 +4076,7 @@ public final class InteractiveMode {
             currentTheme: themeController?.getThemeSelection() ?? "system",
             availableThemes: getAvailableThemes(),
             hideThinkingBlock: hideThinkingBlock,
-            showCacheMissNotices: settingsManager.getShowCacheMissNotices(),
+            notices: settingsManager.getNotices(),
             collapseChangelog: settingsManager.getCollapseChangelog(),
             quietStartup: settingsManager.getQuietStartup(),
             doubleEscapeAction: settingsManager.getDoubleEscapeAction(),
@@ -4152,8 +4152,8 @@ public final class InteractiveMode {
                     settingsManager.setHideThinkingBlock(hide)
                     self?.applyThinkingBlockVisibility()
                 },
-                onShowCacheMissNoticesChange: { [weak self] show in
-                    settingsManager.setShowCacheMissNotices(show)
+                onNoticeChange: { [weak self] key, shown in
+                    settingsManager.setNotice(key, shown: shown)
                     self?.renderInitialMessages()
                 },
                 onCollapseChangelogChange: { collapse in
@@ -6082,7 +6082,7 @@ private func decodeHookMessage(_ custom: AgentCustomMessage) -> HookMessage? {
 }
 
 private func settingsManagerCacheMisses(_ session: AgentSession, entries: [SessionEntry]) -> [String: CacheMiss] {
-    guard session.settingsManager.getShowCacheMissNotices() else { return [:] }
+    guard session.settingsManager.getNotices().cacheMisses == true else { return [:] }
     return collectCacheMisses(entries, modelRegistry: session.modelRegistry)
 }
 

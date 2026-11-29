@@ -35,7 +35,7 @@ struct CacheWarmingTuiTests {
             cacheWarmingMode: .off, thinkingLevel: .off, availableThinkingLevels: [.off],
             currentTheme: "dark", availableThemes: ["dark"], hideThinkingBlock: false,
             // Upstream v1.0.0: quietStartup now uses QuietStartup.
-            showCacheMissNotices: true, collapseChangelog: false, quietStartup: .off,
+            notices: NoticeSettings(cacheMisses: true, cacheWarming: true, compactionCosts: true, reasoningDrops: true), collapseChangelog: false, quietStartup: .off,
             doubleEscapeAction: "tree", editorPaddingX: 0, autocompleteMaxVisible: 5,
             tuiMode: .regular, fullscreenScrollbar: .auto, mouseWheelStep: 3,
             mermaidEnabled: false, mermaidRenderWhileStreaming: false, latexEnabled: false, outputPad: 1
@@ -47,7 +47,7 @@ struct CacheWarmingTuiTests {
             onSteeringModeChange: { _ in }, onFollowUpModeChange: { _ in }, onTransportChange: { _ in },
             onCacheWarmingModeChange: { modes.append($0) }, onThinkingLevelChange: { _ in },
             onThemeChange: { _ in }, onHideThinkingBlockChange: { _ in },
-            onShowCacheMissNoticesChange: { _ in }, onCollapseChangelogChange: { _ in },
+            onNoticeChange: { _, _ in }, onCollapseChangelogChange: { _ in },
             onQuietStartupChange: { _ in }, onDoubleEscapeActionChange: { _ in },
             onEditorPaddingXChange: { _ in }, onAutocompleteMaxVisibleChange: { _ in },
             onTuiModeChange: { _ in }, onFullscreenScrollbarChange: { _ in },
@@ -68,7 +68,7 @@ struct CacheWarmingTuiTests {
         defer { session.dispose() }
         let usage = Usage(input: 120, output: 2, cacheRead: 80, cacheWrite: 40,
                           totalTokens: 242, cost: UsageCost(total: 0.125))
-        session.settingsManager.setShowCacheMissNotices(true)
+        session.settingsManager.setNotice(.cacheWarming, shown: true)
         _ = session.sessionManager.appendUsage("cache_warm", "anthropic", "test", usage, note: "extension override")
         let footer = FooterComponent(session: session, footerData: CacheFooterData())
         let output = footer.render(width: 120).joined(separator: "\n")
@@ -83,7 +83,7 @@ struct CacheWarmingTuiTests {
         mode.handleSessionEvent(.entryAppended(.usage(entry)))
         let transcript = mode.chatContainer.render(width: 120).joined(separator: "\n")
         #expect(transcript.contains("Cache warmed (extension override): $0.125"))
-        session.settingsManager.setShowCacheMissNotices(false)
+        session.settingsManager.setNotice(.cacheWarming, shown: false)
         mode.chatContainer.clear()
         mode.handleSessionEvent(.entryAppended(.usage(entry)))
         #expect(mode.chatContainer.children.isEmpty)

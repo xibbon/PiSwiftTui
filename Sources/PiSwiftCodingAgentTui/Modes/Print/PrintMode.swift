@@ -76,6 +76,8 @@ func runPrintMode(
     runtime?.setRebindSession { next in
         await NoninteractiveSessionActions.prepareReplacement(next)
         await bind(next)
+        // v1.7.0 print-mode.ts:75-77 reports replacement diagnostics on stderr.
+        reportDiagnostics()
     }
     defer {
         withExtendedLifetime(diagnosticRuntime) {}
@@ -213,7 +215,7 @@ private func bindPrintExtensions(_ session: AgentSession, runtime: AgentSessionR
 }
 
 private func latestCacheMissNotice(_ session: AgentSession) -> String? {
-    guard session.settingsManager.getShowCacheMissNotices() else { return nil }
+    guard session.settingsManager.getNotices().cacheMisses == true else { return nil }
     let entries = session.sessionManager.getEntries()
     let misses = collectCacheMisses(entries, modelRegistry: session.modelRegistry)
     guard let entry = entries.last(where: {
