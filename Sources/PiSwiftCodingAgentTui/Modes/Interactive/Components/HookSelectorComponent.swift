@@ -2,18 +2,21 @@ import Foundation
 import MiniTui
 import PiSwiftCodingAgent
 
-public final class HookSelectorComponent: Container {
+public final class HookSelectorComponent: Container, @MainActor HookDisposableComponent {
     public override var capturesViewportInput: Bool { true }
     private let options: [String]
     private var selectedIndex = 0
     private let listContainer: Container
     private let onSelectCallback: (String) -> Void
     private let onCancelCallback: () -> Void
+    private var countdown: CountdownTimer?
 
     public init(
         title: String,
         options: [String],
         description: String? = nil,
+        timeoutMs: Int? = nil,
+        tui: TUI? = nil,
         onSelect: @escaping (String) -> Void,
         onCancel: @escaping () -> Void
     ) {
@@ -25,8 +28,14 @@ public final class HookSelectorComponent: Container {
 
         addChild(DynamicBorder())
         addChild(Spacer(1))
-        addChild(Text(theme.fg(.accent, title), paddingX: 1, paddingY: 0))
+        let titleText = Text(theme.fg(.accent, title), paddingX: 1, paddingY: 0)
+        addChild(titleText)
         addChild(Spacer(1))
+        if let timeoutMs, timeoutMs > 0, let tui {
+            countdown = CountdownTimer(timeoutMs: timeoutMs, tui: tui,
+                onTick: { seconds in titleText.setText(theme.fg(.accent, "\(title) (\(seconds)s)")) },
+                onExpire: { [weak self] in self?.onCancelCallback() })
+        }
         if let description, !description.isEmpty {
             addChild(Text(theme.fg(.dim, description), paddingX: 1, paddingY: 0))
             addChild(Spacer(1))
@@ -41,6 +50,8 @@ public final class HookSelectorComponent: Container {
 
         updateList()
     }
+
+    public func dispose() { countdown?.dispose(); countdown = nil }
 
     private func updateList() {
         listContainer.clear()

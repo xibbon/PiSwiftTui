@@ -131,12 +131,14 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         let modelRegistry = ModelRegistry(authStorage, agentDir, clientIdentityProvider: {
             clientIdentityPolicy.identity()
         })
+        await modelRegistry.resolveUnknownStoredProviderAuth()
         let eventBus = createEventBus()
         time("discoverModels")
 
         if let listModelsOption = parsed.listModels {
             reportStartupDiagnostics(startupSettingsDiagnostics)
             _ = await modelRegistry.refresh(ModelsRefreshOptions(allowNetwork: false))
+            await modelRegistry.resolveUnknownStoredProviderAuth()
             switch listModelsOption {
             case .all:
                 await listModelsForCLI(modelRegistry, nil)
@@ -426,6 +428,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             let registry = ModelRegistry(authStorage, args.agentDir, clientIdentityProvider: {
                 identityPolicy.identity()
             })
+            await registry.resolveUnknownStoredProviderAuth()
             let trustContext = await resolveProjectTrustForCLI(
                 cwd: args.cwd, agentDir: args.agentDir, modelRegistry: registry, eventBus: eventBus,
                 choice: trustChoice, persistChoice: trustChoice != nil,
@@ -612,7 +615,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             }
         }
         let resumeContext = StartupResumeContext(token: takeProgramResumeToken(),
-            flags: captureResumeFlags(arguments), cwd: FileManager.default.currentDirectoryPath)
+            flags: captureResumeFlags(rawArguments), cwd: FileManager.default.currentDirectoryPath)
         if arguments.starts(with: ["auth", "login"]),
            arguments.dropFirst(2).contains(where: { $0.hasPrefix("--api-key=") }) {
             fputs("Usage: pi auth login <provider> [--api-key] [--no-browser]\n", stderr)
@@ -1038,6 +1041,7 @@ func modelScopeWarningLines(_ diagnostics: [ModelScopeDiagnostic]) -> [String] {
 }
 
 func resolveStartupCliModel(_ parsed: Args, _ registry: ModelRegistry) async -> ResolveCliModelResult {
+    await registry.resolveUnknownStoredProviderAuth()
     var resolved = resolveCliModel(
         cliProvider: parsed.provider,
         cliModel: parsed.model,

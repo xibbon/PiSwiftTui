@@ -20,6 +20,10 @@ final class PendingHookRequests: Sendable {
         }
         handler?(response)
     }
+
+    func contains(_ id: String) -> Bool {
+        state.withLock { $0[id] != nil }
+    }
 }
 
 final class RpcOutput: Sendable {
@@ -79,25 +83,11 @@ final class RpcHookUIContext: HookUIContext {
     }
 
     func select(_ title: String, _ options: [String], options dialogOptions: ExtensionUIDialogOptions?) async -> String? {
-        let id = UUID().uuidString
-        return await withCheckedContinuation { continuation in
-            pending.register(id) { response in
-                if response["cancelled"]?.value as? Bool == true {
-                    continuation.resume(returning: nil)
-                } else if let value = response["value"]?.value as? String {
-                    continuation.resume(returning: value)
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
-            var payload: [String: Any] = [
-                "type": "hook_ui_request",
-                "id": id,
-                "method": "select",
-                "title": title,
-                "options": options,
-            ]
-            output.send(payload)
+        await request(options: dialogOptions, defaultValue: nil as String?, payload: [
+            "method": "select", "title": title, "options": options,
+        ]) { response in
+            guard response["cancelled"]?.value as? Bool != true else { return nil }
+            return response["value"]?.value as? String
         }
     }
 
@@ -106,25 +96,11 @@ final class RpcHookUIContext: HookUIContext {
     }
 
     func confirm(_ title: String, _ message: String, options: ExtensionUIDialogOptions?) async -> Bool {
-        let id = UUID().uuidString
-        return await withCheckedContinuation { continuation in
-            pending.register(id) { response in
-                if response["cancelled"]?.value as? Bool == true {
-                    continuation.resume(returning: false)
-                } else if let confirmed = response["confirmed"]?.value as? Bool {
-                    continuation.resume(returning: confirmed)
-                } else {
-                    continuation.resume(returning: false)
-                }
-            }
-            var payload: [String: Any] = [
-                "type": "hook_ui_request",
-                "id": id,
-                "method": "confirm",
-                "title": title,
-                "message": message,
-            ]
-            output.send(payload)
+        await request(options: options, defaultValue: false, payload: [
+            "method": "confirm", "title": title, "message": message,
+        ]) { response in
+            guard response["cancelled"]?.value as? Bool != true else { return false }
+            return response["confirmed"]?.value as? Bool ?? false
         }
     }
 
@@ -133,25 +109,39 @@ final class RpcHookUIContext: HookUIContext {
     }
 
     func input(_ title: String, _ placeholder: String?, options: ExtensionUIDialogOptions?) async -> String? {
+        var payload: [String: Any] = ["method": "input", "title": title]
+        if let placeholder { payload["placeholder"] = placeholder }
+        return await request(options: options, defaultValue: nil as String?, payload: payload) { response in
+            guard response["cancelled"]?.value as? Bool != true else { return nil }
+            return response["value"]?.value as? String
+        }
+    }
+
+    private func request<Value: Sendable>(
+        options: ExtensionUIDialogOptions?, defaultValue: Value, payload: [String: Any],
+        decode: @escaping @Sendable ([String: AnyCodable]) -> Value
+    ) async -> Value {
         let id = UUID().uuidString
-        return await withCheckedContinuation { continuation in
-            pending.register(id) { response in
-                if response["cancelled"]?.value as? Bool == true {
-                    continuation.resume(returning: nil)
-                } else if let value = response["value"]?.value as? String {
-                    continuation.resume(returning: value)
-                } else {
-                    continuation.resume(returning: nil)
+        var request = payload
+        request["type"] = "hook_ui_request"
+        request["id"] = id
+        guard let data = try? JSONSerialization.data(withJSONObject: request) else { return defaultValue }
+        let line = String(decoding: data, as: UTF8.self)
+        let pending = self.pending
+        let output = self.output
+        return await runExtensionDialog(options: options, defaultValue: defaultValue) {
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    pending.register(id) { response in continuation.resume(returning: decode(response)) }
+                    if Task.isCancelled {
+                        pending.resolve(id, response: ["cancelled": AnyCodable(true)])
+                    } else {
+                        output.sendLine(line)
+                    }
                 }
+            } onCancel: {
+                pending.resolve(id, response: ["cancelled": AnyCodable(true)])
             }
-            var payload: [String: Any] = [
-                "type": "hook_ui_request",
-                "id": id,
-                "method": "input",
-                "title": title,
-            ]
-            if let placeholder { payload["placeholder"] = placeholder }
-            output.send(payload)
         }
     }
 

@@ -39,3 +39,28 @@ final class ExtensionDialogWait<Value: Sendable> {
         completion?(value)
     }
 }
+
+@MainActor
+final class ExtensionDialogWaitBox<Value: Sendable> {
+    var wait: ExtensionDialogWait<Value>?
+    private var cancelled = false
+
+    func install(_ wait: ExtensionDialogWait<Value>) -> Bool {
+        guard !cancelled else {
+            wait.finish(nil)
+            return false
+        }
+        self.wait = wait
+        return true
+    }
+
+    func cancel() {
+        cancelled = true
+        close()
+    }
+
+    func close() {
+        wait?.finish(nil)
+        wait = nil
+    }
+}

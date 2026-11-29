@@ -379,6 +379,7 @@ func runAuthCheck(
     registry: ModelRegistry,
     authStorage: AuthStorage
 ) async -> CLICommandResult {
+    await registry.resolveUnknownStoredProviderAuth()
     switch resolveAuthProvider(provider: cliProvider, model: cliModel, registry: registry) {
     case .failure(let message):
         return .failure(message)
@@ -417,6 +418,7 @@ func runCredentialPrint(
     registry: ModelRegistry,
     authStorage: AuthStorage
 ) async -> CLICommandResult {
+    await registry.resolveUnknownStoredProviderAuth()
     if cliProvider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
         guard let model = cliModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
             return .failure("Specify --provider <provider> or --model <model>.")

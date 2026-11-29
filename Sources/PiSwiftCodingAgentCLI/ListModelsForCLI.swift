@@ -17,6 +17,7 @@ private func formatTokenCount(_ count: Int) -> String {
 /// The library list helper still prints its old models.json warning. Keep the host's
 /// v1.7.0 diagnostic format in one place until that helper changes.
 func listModelsForCLI(_ modelRegistry: ModelRegistry, _ searchPattern: String? = nil) async {
+    await modelRegistry.resolveUnknownStoredProviderAuth()
     if let diagnostic = modelsJsonDiagnostic(modelRegistry) {
         reportStartupDiagnostics([diagnostic])
     }

@@ -132,6 +132,46 @@ private struct V110StatusHost {
         #expect(host.reports.last?.state == .idle)
         #expect(!host.reports.contains { $0.message?.contains("Private command") == true })
     }
+    @Test func hookDialogTimeoutAndSignalCloseTheDialog() async throws {
+        let host = V110StatusHost(); defer { host.close() }
+        let timed = Task { await host.mode.showHookConfirm("Allow?", "Run?",
+            dialogOptions: ExtensionUIDialogOptions(timeout: 50)) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !(host.tui.getFocusedComponent() is HookSelectorComponent) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(!(await timed.value))
+        let timeoutClosed = !(host.tui.getFocusedComponent() is HookSelectorComponent)
+        #expect(timeoutClosed)
+
+        let signal = CancellationToken()
+        let selected = Task { await host.mode.showHookSelector("Pick", ["A"],
+            dialogOptions: ExtensionUIDialogOptions(signal: signal)) }
+        while !(host.tui.getFocusedComponent() is HookSelectorComponent) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        signal.cancel()
+        #expect(await selected.value == nil)
+        let signalClosed = !(host.tui.getFocusedComponent() is HookSelectorComponent)
+        #expect(signalClosed)
+    }
+    @Test func answeredInputStopsItsCountdown() async throws {
+        let host = V110StatusHost(); defer { host.close() }
+        let answer = Task { await host.mode.showHookInput("Name", nil,
+            dialogOptions: ExtensionUIDialogOptions(timeout: 1200)) }
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !(host.tui.getFocusedComponent() is HookInputComponent) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let input = try #require(host.tui.getFocusedComponent() as? HookInputComponent)
+        #expect(toolTestText(input).contains("Name (2s)"))
+        input.handleInput("A")
+        input.handleInput("\r")
+        #expect(await answer.value == "A")
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(!(host.tui.getFocusedComponent() is HookInputComponent))
+        #expect(host.reports.last?.state == .idle)
+    }
     @Test func hookInputCancellationClearsBlockedState() async throws {
         let host = V110StatusHost(); defer { host.close() }
         let prompt = Task { await host.mode.showHookInput("Question", "Private placeholder") }

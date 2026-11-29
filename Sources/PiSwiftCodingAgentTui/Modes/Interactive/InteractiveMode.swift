@@ -1565,35 +1565,58 @@ public final class InteractiveMode {
     @MainActor
     func showHookSelector(_ title: String, _ options: [String], blocked: BlockedStatus? = nil,
                           dialogOptions: ExtensionUIDialogOptions? = nil) async -> String? {
-        await waitForExtensionDialog { wait in
-            let selector = HookSelectorComponent(title: title, options: options,
-                onSelect: { wait.finish($0) }, onCancel: { wait.finish(nil) })
-            wait.component = selector
-            pushExtensionDialog(ExtensionDialog(id: wait.id, component: selector,
-                blocked: blocked ?? dialogBlockedStatus(title, options: dialogOptions, defaultKind: .question),
-                cancel: { wait.finish(nil) }))
+        let active = ExtensionDialogWaitBox<String>()
+        let result = await withTaskCancellationHandler {
+            await runExtensionDialog(options: dialogOptions, defaultValue: nil as String?) {
+                await self.waitForExtensionDialog { wait in
+                    guard active.install(wait) else { return }
+                    let selector = HookSelectorComponent(title: title, options: options,
+                        timeoutMs: dialogOptions?.timeout, tui: self.tui,
+                        onSelect: { wait.finish($0) }, onCancel: { wait.finish(nil) })
+                    wait.component = selector
+                    self.pushExtensionDialog(ExtensionDialog(id: wait.id, component: selector,
+                        blocked: blocked ?? dialogBlockedStatus(title, options: dialogOptions, defaultKind: .question),
+                        cancel: { wait.finish(nil) }))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in active.cancel() }
         }
+        active.close()
+        return result
     }
 
     @MainActor
     func showHookConfirm(_ title: String, _ message: String,
                          dialogOptions: ExtensionUIDialogOptions? = nil) async -> Bool {
         let choice = await showHookSelector("\(title)\n\(message)", ["Yes", "No"],
-            blocked: dialogBlockedStatus(title, options: dialogOptions, defaultKind: .permission))
+            blocked: dialogBlockedStatus(title, options: dialogOptions, defaultKind: .permission),
+            dialogOptions: dialogOptions)
         return choice == "Yes"
     }
 
     @MainActor
     func showHookInput(_ title: String, _ placeholder: String?,
                        dialogOptions: ExtensionUIDialogOptions? = nil) async -> String? {
-        await waitForExtensionDialog { wait in
-            let input = HookInputComponent(title: title, placeholder: placeholder,
-                onSubmit: { wait.finish($0) }, onCancel: { wait.finish(nil) })
-            wait.component = input
-            pushExtensionDialog(ExtensionDialog(id: wait.id, component: input,
-                blocked: dialogBlockedStatus(title, options: dialogOptions, defaultKind: .question),
-                cancel: { wait.finish(nil) }))
+        let active = ExtensionDialogWaitBox<String>()
+        let result = await withTaskCancellationHandler {
+            await runExtensionDialog(options: dialogOptions, defaultValue: nil as String?) {
+                await self.waitForExtensionDialog { wait in
+                    guard active.install(wait) else { return }
+                    let input = HookInputComponent(title: title, placeholder: placeholder,
+                        timeoutMs: dialogOptions?.timeout, tui: self.tui,
+                        onSubmit: { wait.finish($0) }, onCancel: { wait.finish(nil) })
+                    wait.component = input
+                    self.pushExtensionDialog(ExtensionDialog(id: wait.id, component: input,
+                        blocked: dialogBlockedStatus(title, options: dialogOptions, defaultKind: .question),
+                        cancel: { wait.finish(nil) }))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in active.cancel() }
         }
+        active.close()
+        return result
     }
 
     @MainActor

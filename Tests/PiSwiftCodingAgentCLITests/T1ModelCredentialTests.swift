@@ -30,6 +30,20 @@ private struct T1ModelFixture {
 
 @Suite("T1 CLI model and credential selection")
 struct T1ModelCredentialTests {
+    @Test func storedCommandKeySelectsRequestedProvider() async throws {
+        let fixture = T1ModelFixture()
+        defer { fixture.close() }
+        let providers = [fixture.source + "-stored", fixture.source + "-none"]
+        let modelID = "sonnet-\(UUID().uuidString)"
+        for provider in providers { fixture.add(provider, ids: [modelID]) }
+        fixture.auth.set(providers[0], credential: .apiKey(ApiKeyCredential(key: "!echo key")))
+        var args = Args()
+        args.model = modelID
+        let result = await resolveStartupCliModel(args, fixture.registry)
+        #expect(result.error == nil)
+        #expect(result.model?.provider == providers[0])
+    }
+
     @Test func inlineKeyAllowsSelectionBeforeKeyInstallation() async throws {
         let fixture = T1ModelFixture()
         defer { fixture.close() }
