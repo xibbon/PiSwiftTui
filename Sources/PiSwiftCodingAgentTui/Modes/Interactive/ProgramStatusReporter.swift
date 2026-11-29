@@ -7,6 +7,14 @@ struct BlockedStatus {
     var message: String
 }
 
+func dialogBlockedStatus(_ title: String, options: ExtensionUIDialogOptions?,
+                         defaultKind: ProgramStatus.Kind) -> BlockedStatus {
+    let kind = options?.blockedKind.flatMap { ProgramStatus.Kind(rawValue: $0.rawValue) } ?? defaultKind
+    let firstLine = title.components(separatedBy: "\n").first ?? ""
+    let message = firstLine.hasSuffix("\r") ? String(firstLine.dropLast()) : firstLine
+    return BlockedStatus(kind: kind, message: message)
+}
+
 enum ProgramStatusInput {
     case agentStart
     case assistantEnd(isError: Bool, errorMessage: String?)

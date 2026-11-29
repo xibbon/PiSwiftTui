@@ -43,7 +43,8 @@ public func selectSession(
 
             ui.addChild(selector)
             ui.setFocus(selector.getSessionList())
-            startStartupTui(ui, settingsManager: settingsManager)
+            startStartupTui(ui, settingsManager: settingsManager,
+                blocked: startupBlockedStatus("Select a session to resume"))
         }
     }
 }

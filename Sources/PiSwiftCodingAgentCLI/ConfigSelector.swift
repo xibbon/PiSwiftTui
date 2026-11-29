@@ -67,7 +67,8 @@ public func selectConfig(
             if let startUI {
                 startUI(ui, selector, settingsManager, close)
             } else {
-                startStartupTui(ui, settingsManager: settingsManager)
+                startStartupTui(ui, settingsManager: settingsManager,
+                    blocked: startupBlockedStatus("Configure resources"))
             }
         }
     }

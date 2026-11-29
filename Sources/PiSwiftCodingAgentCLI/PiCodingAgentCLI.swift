@@ -1,6 +1,7 @@
 import ArgumentParser
 import Darwin
 import Foundation
+import MiniTui
 import PiReviewExtension
 import PiSwiftAI
 import PiSwiftAgent
@@ -72,6 +73,7 @@ func resolveAppMode(_ parsed: Args, stdinIsTTY: Bool, stdoutIsTTY: Bool) -> AppM
 
 @main
 struct PiCodingAgentCLI: AsyncParsableCommand {
+    @TaskLocal static var startupResumeContext = StartupResumeContext()
     static let configuration = CommandConfiguration(
         commandName: "pi-coding-agent",
         abstract: "AI coding assistant",
@@ -90,6 +92,9 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
     )
 
     static func runSession(_ cli: CLIOptions) async throws {
+        if let directory = cli.agentDir {
+            setenv("PI_CODING_AGENT_DIR", absoluteAgentDirectory(directory), 1)
+        }
         markCodingAgentEnvironment()
         time("start")
 
@@ -392,6 +397,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
 
         var startupBundle: CLISessionBundle? = try await buildCLISession(
             cwd: cwd, agentDir: agentDir, sessionManager: sessionManager, parsed: parsed,
+            promptTemplatePaths: cli.promptTemplates, noThemes: cli.noThemes,
             extensions: cli.extensions, settingsManager: settingsManager,
             projectTrusted: trust.trusted, authStorage: authStorage, modelRegistry: modelRegistry,
             clientIdentityPolicy: clientIdentityPolicy, eventBus: eventBus,
@@ -460,7 +466,8 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                 cliLevel: replacementArgs.thinking ?? selection.cliThinkingLevel)
             let bundle = try await buildCLISession(
                 cwd: args.cwd, agentDir: args.agentDir, sessionManager: args.sessionManager,
-                parsed: replacementArgs, extensions: replacementExtensions,
+                parsed: replacementArgs, promptTemplatePaths: cli.promptTemplates,
+                noThemes: cli.noThemes, extensions: replacementExtensions,
                 settingsManager: settings, projectTrusted: trustContext.trust.trusted,
                 authStorage: authStorage, modelRegistry: registry,
                 clientIdentityPolicy: identityPolicy, eventBus: eventBus,
@@ -545,6 +552,9 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                     shutdownSession: {
                         await sessionLifecycle.shutdownAndDispose()
                     },
+                    programResumeToken: startupResumeContext.token,
+                    programResumeFlags: startupResumeContext.flags,
+                    startupCwd: startupResumeContext.cwd,
                     exitProcess: { status in
                         sessionLifecycle.disposeOnce()
                         Darwin.exit(status)
@@ -589,7 +599,20 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
     }
 
     static func main() async {
-        let arguments = Array(CommandLine.arguments.dropFirst())
+        let rawArguments = Array(CommandLine.arguments.dropFirst())
+        let arguments: [String]
+        switch takeAgentDirArgument(rawArguments) {
+        case .failure(let message):
+            fputs("Error: \(message)\n", stderr)
+            Darwin.exit(1)
+        case .success(let remaining, let directory):
+            arguments = remaining
+            if let directory {
+                setenv("PI_CODING_AGENT_DIR", absoluteAgentDirectory(directory), 1)
+            }
+        }
+        let resumeContext = StartupResumeContext(token: takeProgramResumeToken(),
+            flags: captureResumeFlags(arguments), cwd: FileManager.default.currentDirectoryPath)
         if arguments.starts(with: ["auth", "login"]),
            arguments.dropFirst(2).contains(where: { $0.hasPrefix("--api-key=") }) {
             fputs("Usage: pi auth login <provider> [--api-key] [--no-browser]\n", stderr)
@@ -609,7 +632,9 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             Darwin.exit(1)
         }
         let processed = Self.preprocessArguments(arguments)
-        await self.main(processed)
+        await $startupResumeContext.withValue(resumeContext) {
+            await self.main(processed)
+        }
     }
 
     // Read raw arguments so diagnostics keep the user's flag spelling.
@@ -831,6 +856,11 @@ Built-in Tool Names:
             }
             if arg == "-np" {
                 result.append("--no-prompt-templates")
+                i += 1
+                continue
+            }
+            if arg == "-a" || arg == "-na" || arg == "-nc" {
+                result.append(arg == "-a" ? "--approve" : (arg == "-na" ? "--no-approve" : "--no-context-files"))
                 i += 1
                 continue
             }

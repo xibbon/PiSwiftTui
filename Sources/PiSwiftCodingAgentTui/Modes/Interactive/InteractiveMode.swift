@@ -77,9 +77,9 @@ private final class NullRenderRequester: RenderRequesting {
 
 @MainActor
 private struct InteractiveHookUIContext: HookUIContext {
-    private let selectHandler: (String, [String]) async -> String?
-    private let confirmHandler: (String, String) async -> Bool
-    private let inputHandler: (String, String?) async -> String?
+    private let selectHandler: (String, [String], ExtensionUIDialogOptions?) async -> String?
+    private let confirmHandler: (String, String, ExtensionUIDialogOptions?) async -> Bool
+    private let inputHandler: (String, String?, ExtensionUIDialogOptions?) async -> String?
     private let notifyHandler: (String, HookNotificationType?) -> Void
     private let setStatusHandler: (String, String?) -> Void
     private let setWorkingMessageHandler: (String?) -> Void
@@ -104,9 +104,9 @@ private struct InteractiveHookUIContext: HookUIContext {
     private let themeProvider: () -> Theme
 
     init(
-        select: @escaping (String, [String]) async -> String?,
-        confirm: @escaping (String, String) async -> Bool,
-        input: @escaping (String, String?) async -> String?,
+        select: @escaping (String, [String], ExtensionUIDialogOptions?) async -> String?,
+        confirm: @escaping (String, String, ExtensionUIDialogOptions?) async -> Bool,
+        input: @escaping (String, String?, ExtensionUIDialogOptions?) async -> String?,
         notify: @escaping (String, HookNotificationType?) -> Void,
         setStatus: @escaping (String, String?) -> Void,
         setWorkingMessage: @escaping (String?) -> Void,
@@ -158,15 +158,27 @@ private struct InteractiveHookUIContext: HookUIContext {
     }
 
     func select(_ title: String, _ options: [String]) async -> String? {
-        await selectHandler(title, options)
+        await selectHandler(title, options, nil)
+    }
+
+    func select(_ title: String, _ choices: [String], options: ExtensionUIDialogOptions?) async -> String? {
+        await selectHandler(title, choices, options)
     }
 
     func confirm(_ title: String, _ message: String) async -> Bool {
-        await confirmHandler(title, message)
+        await confirmHandler(title, message, nil)
+    }
+
+    func confirm(_ title: String, _ message: String, options: ExtensionUIDialogOptions?) async -> Bool {
+        await confirmHandler(title, message, options)
     }
 
     func input(_ title: String, _ placeholder: String?) async -> String? {
-        await inputHandler(title, placeholder)
+        await inputHandler(title, placeholder, nil)
+    }
+
+    func input(_ title: String, _ placeholder: String?, options: ExtensionUIDialogOptions?) async -> String? {
+        await inputHandler(title, placeholder, options)
     }
 
     func notify(_ message: String, _ type: HookNotificationType?) {
@@ -298,6 +310,7 @@ public final class InteractiveMode {
         send: { [weak self] status in self?.tui?.setProgramStatus(status) },
         getSessionName: { [weak self] in self?.session?.sessionManager.getSessionName() }
     )
+    private var programResume: ProgramResumeReporter?
     // Swift also settles idle manual compaction. Keep its result until the next run.
     private var reportingManualCompaction = false
     private var altScreenRenderer: AltScreenRenderer?
@@ -459,6 +472,9 @@ public final class InteractiveMode {
         initialThemeSetting: String? = nil,
         terminal: Terminal? = nil,
         shutdownSession: (@MainActor () async -> Void)? = nil,
+        programResumeToken: String? = nil,
+        programResumeFlags: [String] = [],
+        startupCwd: String = FileManager.default.currentDirectoryPath,
         exitProcess: @escaping @MainActor (Int32) -> Void = { Darwin.exit($0) }
     ) {
         self.init(
@@ -473,6 +489,13 @@ public final class InteractiveMode {
         self.exitProcess = exitProcess
         self.shutdownSession = shutdownSession
         self.session = session
+        if let programResumeToken {
+            programResume = ProgramResumeReporter(token: programResumeToken,
+                getCommand: { [weak self] in
+                    self?.session.flatMap { programResumeCommand($0.sessionManager, flags: programResumeFlags,
+                        startupCwd: startupCwd) }
+                }, send: { [weak self] sequence in self?.tui?.terminal.write(sequence) })
+        }
         self.runtime = runtime
         self.version = version
         self.changelogMarkdown = changelogMarkdown
@@ -752,6 +775,7 @@ public final class InteractiveMode {
         defaultEditor.onSubmit = { [weak self] text in self?.handleStartupSubmit(text) }
         tui.start()
         programStatus.report()
+        programResume?.report()
         guard !isShuttingDown else { return }
 
         themeController?.applyFromSettings()
@@ -1076,17 +1100,17 @@ public final class InteractiveMode {
         })
 
         let uiContext = InteractiveHookUIContext(
-            select: { [weak self] title, options in
+            select: { [weak self] title, choices, options in
                 guard let self else { return nil }
-                return await self.showHookSelector(title, options)
+                return await self.showHookSelector(title, choices, dialogOptions: options)
             },
-            confirm: { [weak self] title, message in
+            confirm: { [weak self] title, message, options in
                 guard let self else { return false }
-                return await self.showHookConfirm(title, message)
+                return await self.showHookConfirm(title, message, dialogOptions: options)
             },
-            input: { [weak self] title, placeholder in
+            input: { [weak self] title, placeholder, options in
                 guard let self else { return nil }
-                return await self.showHookInput(title, placeholder)
+                return await self.showHookInput(title, placeholder, dialogOptions: options)
             },
             notify: { [weak self] message, type in
                 Task { @MainActor in
@@ -1427,6 +1451,7 @@ public final class InteractiveMode {
             showError(error.localizedDescription)
             return HookCommandResult(cancelled: true)
         }
+        programResume?.report()
         if result.cancelled {
             return HookCommandResult(cancelled: true)
         }
@@ -1538,31 +1563,36 @@ public final class InteractiveMode {
     }
 
     @MainActor
-    func showHookSelector(_ title: String, _ options: [String], blocked: BlockedStatus? = nil) async -> String? {
+    func showHookSelector(_ title: String, _ options: [String], blocked: BlockedStatus? = nil,
+                          dialogOptions: ExtensionUIDialogOptions? = nil) async -> String? {
         await waitForExtensionDialog { wait in
             let selector = HookSelectorComponent(title: title, options: options,
                 onSelect: { wait.finish($0) }, onCancel: { wait.finish(nil) })
             wait.component = selector
             pushExtensionDialog(ExtensionDialog(id: wait.id, component: selector,
-                blocked: blocked ?? BlockedStatus(kind: .question, message: title),
+                blocked: blocked ?? dialogBlockedStatus(title, options: dialogOptions, defaultKind: .question),
                 cancel: { wait.finish(nil) }))
         }
     }
 
     @MainActor
-    func showHookConfirm(_ title: String, _ message: String) async -> Bool {
-        let choice = await showHookSelector("\(title)\n\(message)", ["Yes", "No"], blocked: BlockedStatus(kind: .permission, message: title))
+    func showHookConfirm(_ title: String, _ message: String,
+                         dialogOptions: ExtensionUIDialogOptions? = nil) async -> Bool {
+        let choice = await showHookSelector("\(title)\n\(message)", ["Yes", "No"],
+            blocked: dialogBlockedStatus(title, options: dialogOptions, defaultKind: .permission))
         return choice == "Yes"
     }
 
     @MainActor
-    func showHookInput(_ title: String, _ placeholder: String?) async -> String? {
+    func showHookInput(_ title: String, _ placeholder: String?,
+                       dialogOptions: ExtensionUIDialogOptions? = nil) async -> String? {
         await waitForExtensionDialog { wait in
             let input = HookInputComponent(title: title, placeholder: placeholder,
                 onSubmit: { wait.finish($0) }, onCancel: { wait.finish(nil) })
             wait.component = input
             pushExtensionDialog(ExtensionDialog(id: wait.id, component: input,
-                blocked: BlockedStatus(kind: .question, message: title), cancel: { wait.finish(nil) }))
+                blocked: dialogBlockedStatus(title, options: dialogOptions, defaultKind: .question),
+                cancel: { wait.finish(nil) }))
         }
     }
 
@@ -2205,6 +2235,8 @@ public final class InteractiveMode {
 
     @MainActor
     func handleSessionEvent(_ event: AgentSessionEvent) {
+        if case .agent(.messageStart) = event { programResume?.reportIfNone() }
+        if case .agentSettled = event { programResume?.reportIfNone() }
         if case .agent(.agentStart) = event { reportingManualCompaction = false }
         if case .agentSettled = event, reportingManualCompaction {
             programStatus.handleEvent(ProgramStatusInput.ignored)
@@ -3196,6 +3228,7 @@ public final class InteractiveMode {
         signalSource.setEventHandler { [weak self] in
             Task { @MainActor in
                 self?.tui?.start()
+                self?.programResume?.reportAgain()
                 self?.tui?.requestRender(force: true)
             }
             signalSource.cancel()
@@ -3232,6 +3265,7 @@ public final class InteractiveMode {
     func performShutdown(fromSignal: Bool = false) async {
         guard !isShuttingDown else { return }
         isShuttingDown = true
+        if !fromSignal { programResume?.clear() }
         resetExtensionUIForReplacement()
         mcpUi?.cancelManager()
         loadingAnimation?.stop()
@@ -3261,6 +3295,11 @@ public final class InteractiveMode {
         tui?.terminal.drainInput(maxMs: 100, idleMs: 10)
         if !fromSignal { themeController?.dispose() }
         stopInteractiveTui()
+        if !fromSignal,
+           !(tui?.mode == .altScreen && session?.settingsManager.getFullscreenExitOutput() == .resumeHint),
+           let session, let hint = resumeHintText(session.sessionManager) {
+            tui?.terminal.write(hint)
+        }
         guard !hasExitedForTerminalError else { return }
 
         if !fromSignal {
@@ -4710,6 +4749,7 @@ public final class InteractiveMode {
                         let result: (editorText: String?, cancelled: Bool, aborted: Bool?, summaryEntry: BranchSummaryEntry?)
                         do { result = try await session.navigateTreeChecked(entryId, summarize: false, customInstructions: nil) }
                         catch { self.showError(error.localizedDescription); return }
+                        self.programResume?.report()
                         if result.cancelled {
                             self.showStatus("Navigation cancelled")
                             return
@@ -4914,6 +4954,7 @@ public final class InteractiveMode {
         autocompleteProviderWrappers.removeAll()
         hookShortcuts.removeAll()
         session = next
+        programResume?.report()
         if let bindings = replacementBindings(next) {
             let tools = bindings.customToolsResult
             customTools = Dictionary(uniqueKeysWithValues: tools.tools.map { ($0.tool.name, $0) })

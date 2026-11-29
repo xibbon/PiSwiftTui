@@ -83,7 +83,8 @@ func presentFirstTimeSetup(settingsManager: SettingsManager) async -> FirstTimeS
 
             ui.addChild(component)
             ui.setFocus(component)
-            startStartupTui(ui, settingsManager: settingsManager)
+            startStartupTui(ui, settingsManager: settingsManager,
+                blocked: startupBlockedStatus("Opt-in to anonymous usage data sharing?", kind: .permission))
         }
     }
 }

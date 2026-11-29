@@ -229,6 +229,32 @@ private struct T1DialogHost {
 
 @MainActor @Suite(.serialized)
 struct T1ExtensionDialogTests {
+    // v1.7.0 interactive-mode-extension-dialogs.test.ts:123-148.
+    @Test func reportsFirstLineOfMultilineSelectorTitle() async throws {
+        let host = T1DialogHost()
+        defer { host.close() }
+        await host.start()
+        let result = T1DialogResult { await host.context.select("Trust project folder?\n/work/project\n\nDetails", ["Trust"]) }
+        try await host.waitForVisible("Trust project folder?")
+        #expect(host.reports.last?.kind == .question)
+        #expect(host.reports.last?.message == "Trust project folder?")
+        host.tui.getFocusedComponent()?.handleInput("\r")
+        #expect(try await result.value() == "Trust")
+        #expect(host.reports.last?.state == .idle)
+    }
+
+    @Test func reportsKindPassedWithBlockedKind() async throws {
+        let host = T1DialogHost()
+        defer { host.close() }
+        await host.start()
+        let result = T1DialogResult { await host.context.select("Deploy to production?", ["Deploy", "Cancel"],
+            options: ExtensionUIDialogOptions(blockedKind: .permission)) }
+        try await host.waitForVisible("Deploy to production?")
+        #expect(host.reports.last?.kind == .permission)
+        #expect(host.reports.last?.message == "Deploy to production?")
+        host.tui.getFocusedComponent()?.handleInput("\r")
+        #expect(try await result.value() == "Deploy")
+    }
     // Upstream v1.4.0 interactive-mode-extension-dialogs.test.ts: all four cases.
     @Test func laterConfirmRestoresEarlierConfirmAndStatus() async throws {
         let host = T1DialogHost()

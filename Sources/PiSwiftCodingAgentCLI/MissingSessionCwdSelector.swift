@@ -53,6 +53,7 @@ func selectMissingSessionCwd(_ issue: SessionCwdIssue, settingsManager: Settings
                 })
             ui.addChild(selector)
             ui.setFocus(selector)
+            ui.setProgramStatus(startupBlockedStatus(issue.prompt))
             // Tests replace this step: the startup color query changes the process-wide theme.
             startUI(ui, settingsManager)
         }

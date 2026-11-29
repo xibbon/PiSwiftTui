@@ -57,8 +57,11 @@ struct CLIOptions: ParsableArguments {
     @Option(name: .customLong("session-id"), help: "Use a specific ID for a new session")
     var sessionId: String?
 
-    @Option(name: .customLong("session-dir"), help: "Directory for session storage and lookup")
+    @Option(name: .customLong("session-dir"), help: "Directory for session storage and lookup (overrides PI_CODING_AGENT_SESSION_DIR and the sessionDir setting)")
     var sessionDir: String?
+
+    @Option(name: .customLong("agent-dir"), help: "Config directory for settings, auth, and resources (overrides PI_CODING_AGENT_DIR)")
+    var agentDir: String?
 
     @Option(name: [.customShort("m"), .customLong("models")], help: "Comma-separated model patterns for Ctrl+P cycling")
     var models: String?
@@ -117,6 +120,15 @@ struct CLIOptions: ParsableArguments {
 
     @Option(name: .customLong("skills"), help: "Comma-separated skill file paths or directories")
     var skills: String?
+
+    @Option(name: .customLong("skill"), help: "Load a skill file or directory (can be used multiple times)")
+    var skillPaths: [String] = []
+
+    @Option(name: .customLong("prompt-template"), help: "Load a prompt template (can be used multiple times)")
+    var promptTemplates: [String] = []
+
+    @Flag(name: .customLong("no-themes"), help: "Disable theme discovery")
+    var noThemes: Bool = false
 
     /// v0.65.0: explicit theme file paths or directories. Repeatable.
     @Option(name: .customLong("theme"), help: "Theme file path or directory (can be used multiple times)")
@@ -251,7 +263,9 @@ extension CLIOptions {
             result.noPromptTemplates = true
         }
         if let skills {
-            result.skills = skills.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            result.skills = skills.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } + skillPaths
+        } else if !skillPaths.isEmpty {
+            result.skills = skillPaths
         }
         if !themes.isEmpty {
             result.themes = themes

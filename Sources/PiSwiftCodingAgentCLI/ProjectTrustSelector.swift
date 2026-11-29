@@ -39,7 +39,8 @@ public func selectProjectTrustOption(
 
             ui.addChild(selector)
             ui.setFocus(selector)
-            startStartupTui(ui, settingsManager: settingsManager)
+            startStartupTui(ui, settingsManager: settingsManager,
+                blocked: startupBlockedStatus("Trust project folder?", kind: .permission))
         }
     }
 }

@@ -58,12 +58,13 @@ private func runWithInvalidModelsJson(_ arguments: [String], input: String = "")
         sampler.standardOutput = FileHandle.nullDevice
         sampler.standardError = FileHandle.nullDevice
         try? sampler.run()
-        sampler.waitUntilExit()
+        _ = await waitForExit(sampler, seconds: 10)
         kill(process.processIdentifier, SIGKILL)
-        process.waitUntilExit()
+        _ = await waitForExit(process, seconds: 10)
         throw ModelsDiagnosticProcessError.timeout
     }
-    process.waitUntilExit()
+    // No waitUntilExit(): the child has already exited, and waitUntilExit() can wait on the run loop
+    // forever after an exit it missed (the M3DiskRefreshLockTests hang, follow-ups §24).
     return (String(decoding: outputReader.wait(), as: UTF8.self),
             String(decoding: errorReader.wait(), as: UTF8.self))
 }

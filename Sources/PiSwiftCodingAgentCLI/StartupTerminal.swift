@@ -51,8 +51,21 @@ func prepareStartupTheme(_ settingsManager: SettingsManager, enableWatcher: Bool
     loadInitialStartupTheme(settingsManager, enableWatcher: enableWatcher)
 }
 
+func startupBlockedStatus(_ title: String, kind: ProgramStatus.Kind = .question) -> ProgramStatus {
+    let line = title.components(separatedBy: "\n").first ?? ""
+    return ProgramStatus(state: .blocked, app: APP_NAME, kind: kind,
+                         message: line.hasSuffix("\r") ? String(line.dropLast()) : line)
+}
+
 @MainActor
 func startStartupTui(_ ui: TUI, settingsManager: SettingsManager) {
+    startStartupTui(ui, settingsManager: settingsManager, blocked: nil)
+}
+
+@MainActor
+func startStartupTui(_ ui: TUI, settingsManager: SettingsManager,
+                     blocked: ProgramStatus?) {
+    if let blocked { ui.setProgramStatus(blocked) }
     ui.start()
     let setting = settingsManager.getTheme()
     queryStartupTerminalColors(ui) {

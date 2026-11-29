@@ -5,7 +5,7 @@ import PiSwiftAI
 import PiSwiftAgent
 import PiSwiftCodingAgent
 
-private final class PendingHookRequests: Sendable {
+final class PendingHookRequests: Sendable {
     private let state = LockedState<[String: @Sendable ([String: AnyCodable]) -> Void]>([:])
 
     func register(_ id: String, handler: @escaping @Sendable ([String: AnyCodable]) -> Void) {
@@ -65,7 +65,7 @@ final class RpcOutput: Sendable {
 }
 
 @MainActor
-private final class RpcHookUIContext: HookUIContext {
+final class RpcHookUIContext: HookUIContext {
     private let output: RpcOutput
     private let pending: PendingHookRequests
 
@@ -75,6 +75,10 @@ private final class RpcHookUIContext: HookUIContext {
     }
 
     func select(_ title: String, _ options: [String]) async -> String? {
+        await select(title, options, options: nil)
+    }
+
+    func select(_ title: String, _ options: [String], options dialogOptions: ExtensionUIDialogOptions?) async -> String? {
         let id = UUID().uuidString
         return await withCheckedContinuation { continuation in
             pending.register(id) { response in
@@ -86,17 +90,22 @@ private final class RpcHookUIContext: HookUIContext {
                     continuation.resume(returning: nil)
                 }
             }
-            output.send([
+            var payload: [String: Any] = [
                 "type": "hook_ui_request",
                 "id": id,
                 "method": "select",
                 "title": title,
                 "options": options,
-            ])
+            ]
+            output.send(payload)
         }
     }
 
     func confirm(_ title: String, _ message: String) async -> Bool {
+        await confirm(title, message, options: nil)
+    }
+
+    func confirm(_ title: String, _ message: String, options: ExtensionUIDialogOptions?) async -> Bool {
         let id = UUID().uuidString
         return await withCheckedContinuation { continuation in
             pending.register(id) { response in
@@ -108,17 +117,22 @@ private final class RpcHookUIContext: HookUIContext {
                     continuation.resume(returning: false)
                 }
             }
-            output.send([
+            var payload: [String: Any] = [
                 "type": "hook_ui_request",
                 "id": id,
                 "method": "confirm",
                 "title": title,
                 "message": message,
-            ])
+            ]
+            output.send(payload)
         }
     }
 
     func input(_ title: String, _ placeholder: String?) async -> String? {
+        await input(title, placeholder, options: nil)
+    }
+
+    func input(_ title: String, _ placeholder: String?, options: ExtensionUIDialogOptions?) async -> String? {
         let id = UUID().uuidString
         return await withCheckedContinuation { continuation in
             pending.register(id) { response in
