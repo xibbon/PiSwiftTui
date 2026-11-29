@@ -36,7 +36,6 @@ private struct T1IdentityFixture: Sendable {
         directory = FileManager.default.temporaryDirectory.appendingPathComponent("t1-identity-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         var values = Settings()
-        values.enableInstallTelemetry = false
         values.cacheWarming = .off
         values.compaction = CompactionSettingsOverrides(keepRecentTokens: 1)
         settings = .inMemory(values)
@@ -105,33 +104,24 @@ struct T1ClientIdentityTests {
         let session = try fixture.session()
         defer { session.dispose() }
         try await session.prompt("first")
-        fixture.settings.setInstallTelemetryEnabled(true)
         try await session.prompt("second")
-        fixture.settings.setInstallTelemetryEnabled(false)
         try await session.prompt("third")
+        // v1.7.0 (CC1, U3): install telemetry is gone and attribution is always sent
+        // (`client-identity.ts:8-13`; `sdk-client-identity.test.ts` "always sends provider attribution headers").
         let identities = fixture.calls.withLock { $0.map(\.identity) }
         #expect(identities.count == 4)
-        let disabled = ClientIdentity(userAgent: .detailed, attribution: .disabled, version: VERSION)
-        #expect(identities[0] == disabled)
-        #expect(identities[1] == disabled)
-        #expect(identities[2] == getCodingAgentClientIdentity(SettingsManager.inMemory()))
-        #expect(identities[3] == disabled)
+        let expected = getCodingAgentClientIdentity(SettingsManager.inMemory())
+        #expect(expected.attribution == .value(PI_ATTRIBUTION))
+        for identity in identities { #expect(identity == expected) }
         let wire = fixture.requests.withLock { $0 }
         #expect(wire.count == 4)
-        let enabledIdentity = getCodingAgentClientIdentity(SettingsManager.inMemory())
-        #expect(wire[2].value(forHTTPHeaderField: "User-Agent") == formatUserAgent(identity: enabledIdentity))
-        #expect(wire[2].value(forHTTPHeaderField: "User-Agent")?.hasPrefix("pi/1.7.0 (") == true)
-        #expect(wire[2].value(forHTTPHeaderField: "User-Agent")?.contains("; swift;") == true)
-        if enabledIdentity.attribution == .value(PI_ATTRIBUTION) {
-            #expect(wire[2].value(forHTTPHeaderField: "HTTP-Referer") == "https://pi.dev")
-            #expect(wire[2].value(forHTTPHeaderField: "X-OpenRouter-Title") == "pi")
-            #expect(wire[2].value(forHTTPHeaderField: "X-OpenRouter-Categories") == "cli-agent")
-        }
-        for request in [wire[0], wire[1], wire[3]] {
-            #expect(request.value(forHTTPHeaderField: "User-Agent") == formatUserAgent(identity: disabled))
-            #expect(request.value(forHTTPHeaderField: "HTTP-Referer") == nil)
-            #expect(request.value(forHTTPHeaderField: "X-OpenRouter-Title") == nil)
-            #expect(request.value(forHTTPHeaderField: "X-OpenRouter-Categories") == nil)
+        for request in wire {
+            #expect(request.value(forHTTPHeaderField: "User-Agent") == formatUserAgent(identity: expected))
+            #expect(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("pi/1.7.0 (") == true)
+            #expect(request.value(forHTTPHeaderField: "User-Agent")?.contains("; swift;") == true)
+            #expect(request.value(forHTTPHeaderField: "HTTP-Referer") == "https://pi.dev")
+            #expect(request.value(forHTTPHeaderField: "X-OpenRouter-Title") == "pi")
+            #expect(request.value(forHTTPHeaderField: "X-OpenRouter-Categories") == "cli-agent")
         }
     }
 
@@ -143,12 +133,12 @@ struct T1ClientIdentityTests {
         defer { session.dispose() }
         try await session.prompt("host")
         #expect(fixture.calls.withLock { $0.last?.identity } == ClientIdentity(userAgent: .custom("Host/1"),
-            attribution: .disabled, version: "host-version"))
+            attribution: .value(PI_ATTRIBUTION), version: "host-version"))
         host.withLock { $0.userAgent = .custom("Host/2") }
         session.agent.identity = ClientIdentity(userAgent: .custom("Request/3"))
         try await session.prompt("request")
         #expect(fixture.calls.withLock { $0.last?.identity } == ClientIdentity(userAgent: .custom("Request/3"),
-            attribution: .disabled, version: "host-version"))
+            attribution: .value(PI_ATTRIBUTION), version: "host-version"))
         #expect(fixture.requests.withLock { $0.last?.value(forHTTPHeaderField: "User-Agent") } == "Request/3")
         _ = await fixture.registry.streamSimple(model: try fixture.model(), context: Context(messages: []),
             options: SimpleStreamOptions(identity: ClientIdentity(version: "request-version"),
@@ -165,9 +155,8 @@ struct T1ClientIdentityTests {
         fixture.policy.useSettings(trusted)
         _ = await fixture.registry.streamSimple(model: try fixture.model(), context: Context(messages: [])).result()
         #expect(fixture.calls.withLock { $0.last?.identity } == getCodingAgentClientIdentity(trusted))
-        trusted.setInstallTelemetryEnabled(false)
-        _ = await fixture.registry.streamSimple(model: try fixture.model(), context: Context(messages: [])).result()
-        #expect(fixture.calls.withLock { $0.last?.identity?.attribution } == .disabled)
+        // v1.7.0 (CC1): no setting turns attribution off any more.
+        #expect(fixture.calls.withLock { $0.last?.identity?.attribution } == .value(PI_ATTRIBUTION))
     }
 
     @Test func compactionAndBranchSummaryUseTheSessionPolicy() async throws {
@@ -186,7 +175,7 @@ struct T1ClientIdentityTests {
         let summaries = fixture.calls.withLock { $0.filter { $0.cacheRetention == CacheRetention.none } }
         #expect(summaries.count >= 2)
         for request in summaries {
-            #expect(request.identity == ClientIdentity(userAgent: .detailed, attribution: .disabled, version: VERSION))
+            #expect(request.identity == ClientIdentity(userAgent: .detailed, attribution: .value(PI_ATTRIBUTION), version: VERSION))
         }
     }
 
@@ -202,10 +191,10 @@ struct T1ClientIdentityTests {
             apiKey: "test-key", sessionId: fixture.sessionManager.getSessionId())
         _ = try await replay(fixture.model(), Context(messages: []), options)
         let request = try #require(fixture.calls.withLock { $0.last })
-        #expect(request.identity == ClientIdentity(userAgent: .detailed, attribution: .disabled, version: VERSION))
+        #expect(request.identity == ClientIdentity(userAgent: .detailed, attribution: .value(PI_ATTRIBUTION), version: VERSION))
         #expect(providerHeaderValue(request.headers, name: "x-opencode-session") == fixture.sessionManager.getSessionId())
         let wire = try #require(fixture.requests.withLock { $0.last })
-        #expect(wire.value(forHTTPHeaderField: "x-opencode-client") == nil)
+        #expect(wire.value(forHTTPHeaderField: "x-opencode-client") == "pi") // v1.7.0: attribution always on (`identity.ts:122`)
         #expect(wire.value(forHTTPHeaderField: "x-opencode-session") == fixture.sessionManager.getSessionId())
         #expect(wire.value(forHTTPHeaderField: "User-Agent") == formatUserAgent(identity: request.identity))
     }
