@@ -41,15 +41,26 @@ struct PT3SessionResolutionTests {
         #expect(result == .global(path: path, cwd: fixture.other.path))
     }
 
-    @Test func explicitCwdDefaultSearchesTheSelectedAgentProfile() async throws {
+    @Test(.enabled(if: getSessionDirEnvironmentOverride() == nil), arguments: [false, true])
+    func explicitCwdDefaultSearchesTheSelectedAgentProfile(throughSymlink: Bool) async throws {
         let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
-        let cwdDefault = SessionManager.create(fixture.current.path).getSessionDir()
+        let sessionDir: URL
+        if throughSymlink {
+            let alias = fixture.root.appendingPathComponent("profile-link")
+            try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: fixture.agentDir)
+            let referenceDir = fixture.root.appendingPathComponent("reference").path
+            let reference = getDefaultSessionDir(cwd: fixture.current.path, agentDir: referenceDir)
+            sessionDir = alias.appendingPathComponent("sessions").appendingPathComponent(URL(fileURLWithPath: reference).lastPathComponent)
+            #expect(!FileManager.default.fileExists(atPath: sessionDir.path))
+        } else {
+            sessionDir = URL(fileURLWithPath: getDefaultSessionDir(cwd: fixture.current.path, agentDir: fixture.agentDir.path))
+        }
         let otherDir = getDefaultSessionDir(cwd: fixture.other.path, agentDir: fixture.agentDir.path)
         let other = try SessionManager.create(fixture.other.path, otherDir, sessionId: "ct3-profile-session")
         other.appendMessage(.user(UserMessage(content: .text("saved"))))
         let path = try #require(other.getSessionFile())
         let result = await resolveSessionArgument("ct3-profile", cwd: fixture.current.path,
-            sessionDir: cwdDefault, agentDir: fixture.agentDir.path)
+            sessionDir: sessionDir.path, agentDir: fixture.agentDir.path)
         guard case .global(let found, let sourceCwd) = result else {
             Issue.record("Expected a session from the selected profile")
             return
@@ -157,8 +168,23 @@ struct PT3SessionResolutionTests {
 
     @Test(arguments: ["missing", "no", "yes"])
     func cliReportsResolutionAndConfirmation(_ choice: String) throws {
+        try checkCLIResolution(choice: choice, useEnvironment: false)
+    }
+
+    @Test(.enabled(if: getSessionDirEnvironmentOverride() == nil), arguments: [false, true])
+    func cliResolvesEnvironmentDirectoryAndExplicitProfileDefault(explicitDefault: Bool) throws {
+        try checkCLIResolution(choice: "no", useEnvironment: true, explicitDefault: explicitDefault)
+    }
+
+    private func checkCLIResolution(choice: String, useEnvironment: Bool, explicitDefault: Bool = false) throws {
         let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
-        if choice != "missing" { _ = try fixture.save("other-id", cwd: fixture.other) }
+        let directory = explicitDefault
+            ? getDefaultSessionDir(cwd: fixture.other.path, agentDir: fixture.agentDir.path)
+            : fixture.sessionDir.path
+        if choice != "missing" {
+            let manager = try SessionManager.create(fixture.other.path, directory, sessionId: "other-id")
+            try manager.appendMessageChecked(.user(UserMessage(content: .text("saved"))))
+        }
         let cli = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent(".build/out/Products/Debug/pi-coding-agent")
@@ -173,10 +199,17 @@ struct PT3SessionResolutionTests {
         let process = Process()
         process.executableURL = cli
         process.arguments = ["--print", "--offline", "--no-extensions", "--no-approve",
-            "--session", choice == "missing" ? "absent-id" : "other-id", "--session-dir", fixture.sessionDir.path]
+            "--session", choice == "missing" ? "absent-id" : "other-id"]
+        if explicitDefault {
+            let cwd = fixture.current.resolvingSymlinksInPath().path
+            process.arguments?.append(contentsOf: ["--session-dir", getDefaultSessionDir(cwd: cwd, agentDir: fixture.agentDir.path)])
+        } else if !useEnvironment {
+            process.arguments?.append(contentsOf: ["--session-dir", fixture.sessionDir.path])
+        }
         process.currentDirectoryURL = fixture.current
         var environment = ProcessInfo.processInfo.environment
         environment[ENV_AGENT_DIR] = fixture.agentDir.path
+        if useEnvironment { environment[ENV_CODING_AGENT_SESSION_DIR] = fixture.sessionDir.path }
         process.environment = environment
         process.standardInput = input
         process.standardOutput = output
@@ -200,7 +233,7 @@ struct PT3SessionResolutionTests {
         } else {
             #expect(stdout.contains("Session found in different project: \(fixture.other.path)"))
             #expect(stdout.contains("Fork this session into current directory? [y/N] "))
-            let files = try FileManager.default.contentsOfDirectory(atPath: fixture.sessionDir.path).filter { $0.hasSuffix(".jsonl") }
+            let files = try FileManager.default.contentsOfDirectory(atPath: directory).filter { $0.hasSuffix(".jsonl") }
             if choice == "no" {
                 #expect(process.terminationStatus == 0)
                 #expect(stdout.contains("Aborted."))

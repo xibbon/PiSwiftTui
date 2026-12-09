@@ -9,13 +9,31 @@ private enum SessionScope: String {
 
 public typealias SessionsLoader = @Sendable (_ onPartial: @escaping SessionListSnapshotProgress) async throws -> [SessionInfo]
 
-package func sessionPickerLoaders(for manager: SessionManager) -> (current: SessionsLoader, all: SessionsLoader) {
-    (
+package func configuredSessionDirectory(
+    _ explicit: String? = nil, settingsManager: SettingsManager,
+    environment: [String: String] = ProcessInfo.processInfo.environment
+) -> String? {
+    if let explicit { return explicit }
+    if let directory = getSessionDirEnvironmentOverride(environment) { return directory }
+    guard let setting = settingsManager.getSessionDir(), !setting.isEmpty else { return nil }
+    return setting
+}
+
+package func sessionPickerLoaders(
+    for manager: SessionManager, fallbackSessionDir: String? = nil
+) -> (current: SessionsLoader, all: SessionsLoader) {
+    @Sendable func directory(for cwd: String) -> String? {
+        guard !manager.isPersisted(), let fallbackSessionDir else { return manager.getCustomSessionDir() }
+        // The current project's default directory also permits a full profile scan.
+        return SessionManager.create(cwd, fallbackSessionDir).getCustomSessionDir()
+    }
+    return (
         current: { onPartial in
-            try await SessionManager.list(manager.getCwd(), manager.getCustomSessionDir(), onPartial: onPartial)
+            let cwd = manager.getCwd()
+            return try await SessionManager.list(cwd, directory(for: cwd), onPartial: onPartial)
         },
         all: { onPartial in
-            try await SessionManager.listAll(customSessionDir: manager.getCustomSessionDir(), onPartial: onPartial)
+            try await SessionManager.listAll(customSessionDir: directory(for: manager.getCwd()), onPartial: onPartial)
         }
     )
 }

@@ -193,8 +193,10 @@ public final class KeybindingsManager {
             result[action.keybinding] = override ?? TUI_KEYBINDINGS[action.keybinding]?.defaultKeys
             result[action.rawValue] = override ?? defaults
         }
-        for (action, defaults) in DEFAULT_APP_KEYBINDINGS {
-            result[action.rawValue] = config[action.rawValue] ?? defaults
+        for (keybinding, action) in appActionsByKeybinding {
+            let keys = getKeys(action)
+            result[keybinding] = keys
+            result[action.rawValue] = keys
         }
         return result
     }

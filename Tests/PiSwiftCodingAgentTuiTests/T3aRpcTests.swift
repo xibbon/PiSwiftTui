@@ -1,7 +1,7 @@
 import Foundation
 import PiSwiftAI
 import PiSwiftAgent
-import PiSwiftCodingAgent
+@testable import PiSwiftCodingAgent
 import Testing
 @testable import PiSwiftCodingAgentTui
 
@@ -183,74 +183,106 @@ import Testing
 }
 
 extension T3aRpcTests {
-    @Test func secondPromptStartsWhileFirstInputIsHeld() async throws {
-        let enteredHook = DispatchSemaphore(value: 0)
-        let started = DispatchSemaphore(value: 0)
-        let queued = DispatchSemaphore(value: 0)
-        let inputGate = AsyncStream<Void>.makeStream()
-        let providerGate = AsyncStream<Void>.makeStream()
+    @Test(arguments: ["abort", "prompt", "get_state"])
+    func commandsAfterPromptObserveItsRun(_ command: String) async throws {
         let session = interceptedSession { event, _ in
             if (event as? InputEvent)?.text == "first" {
-                enteredHook.signal()
-                for await _ in inputGate.stream {}
+                // Give a command that bypasses preflight time to reach the session.
+                try await Task.sleep(for: .milliseconds(80))
             }
             return InputEventResult.continue
         }
         defer { session.dispose() }
         session.modelRegistry.authStorage.setRuntimeApiKey("test", "test-key")
-        session.agent.streamFn = { model, _, _ in
+        session.agent.streamFn = { model, _, options in
             let stream = AssistantMessageEventStream()
-            Task {
-                for await _ in providerGate.stream {}
-                let message = t3aAssistant(model)
-                stream.push(.done(reason: .stop, message: message))
-                stream.end(message)
+            var reply = t3aAssistant(model)
+            reply.stopReason = .aborted
+            let aborted = reply
+            _ = options.signal?.onCancel {
+                stream.push(.error(reason: .aborted, error: aborted))
+                stream.end(aborted)
             }
             return stream
         }
 
+        let settledAfterAbort = LockedState(false)
         let events = LockedState<[[String: AnyCodable]]>([])
-        let reads = LockedState(0)
+        let next = DispatchSemaphore(value: 0)
+        let lines = LockedState([
+            #"{"type":"prompt","id":"first","message":"first"}"#,
+            #"{"type":"\#(command)","id":"second","message":"later","streamingBehavior":"followUp"}"#,
+        ])
         await runRpcMode(session, output: RpcOutput(write: { event in
             events.withLock { $0.append(event.mapValues(AnyCodable.init)) }
-            switch event["id"] as? String {
-            case "first": queued.signal()
-            case "second": started.signal()
-            default: break
+            if event["type"] as? String == "agent_settled", event["aborted"] as? Bool == true {
+                settledAfterAbort.withLock { $0 = true }
+            }
+            guard event["type"] as? String == "response" else { return }
+            if event["id"] as? String == "second" {
+                if command == "abort" { #expect(settledAfterAbort.withLock { $0 }) }
+                next.signal()
             }
         }), readInputLine: {
-            let index = reads.withLock { value in
-                defer { value += 1 }
-                return value
-            }
-            switch index {
-            case 0:
-                return #"{"type":"prompt","id":"first","message":"first","streamingBehavior":"followUp"}"#
-            case 1:
-                #expect(enteredHook.wait(timeout: .now() + 15) == .success)
-                #expect(!session.isStreaming)
-                return #"{"type":"prompt","id":"second","message":"second"}"#
-            default:
-                #expect(started.wait(timeout: .now() + 15) == .success)
-                inputGate.continuation.finish()
-                #expect(queued.wait(timeout: .now() + 15) == .success)
-                providerGate.continuation.finish()
-                return nil
-            }
+            if let line = lines.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { return line }
+            #expect(next.wait(timeout: .now() + 3) == .success)
+            return nil
         })
 
-        let sent = events.withLock { $0 }
-        let responses = sent.filter { $0["type"]?.value as? String == "response" }
-        #expect(responses.compactMap { $0["id"]?.value as? String } == ["second", "first"])
-        #expect(responses.compactMap { $0["command"]?.value as? String } == ["prompt", "prompt"])
-        #expect(responses.compactMap { $0["success"]?.value as? Bool } == [true, true])
-        #expect(responses.compactMap { ($0["data"]?.value as? [String: String])?["disposition"] } == ["started", "queued"])
-        let eventTypes = sent.compactMap { $0["type"]?.value as? String }
-        #expect(eventTypes.filter { $0 == "agent_start" }.count == 1)
-        #expect(eventTypes.filter { $0 == "agent_settled" }.count == 1)
-        let responseIndex = try #require(sent.firstIndex { $0["id"]?.value as? String == "second" })
-        let startIndex = try #require(eventTypes.firstIndex(of: "agent_start"))
+        let output = events.withLock { $0 }
+        let types = output.compactMap { $0["type"]?.value as? String }
+        #expect(types.filter { $0 == "agent_start" }.count == 1)
+        #expect(types.filter { $0 == "agent_settled" }.count == 1)
+        let responseIndex = try #require(output.firstIndex { $0["id"]?.value as? String == "first" })
+        let startIndex = try #require(types.firstIndex(of: "agent_start"))
         #expect(responseIndex < startIndex)
+        let sent = output.filter { $0["type"]?.value as? String == "response" }
+        #expect(sent.compactMap { $0["id"]?.value as? String } == ["first", "second"])
+        #expect(sent.compactMap { $0["success"]?.value as? Bool } == [true, true])
+        let first = try #require(sent.first?["data"]?.value as? [String: Any])
+        #expect(first["disposition"] as? String == "started")
+        let second = sent.last?["data"]?.value as? [String: Any]
+        if command == "prompt" { #expect(second?["disposition"] as? String == "queued") }
+        if command == "get_state" { #expect(second?["isStreaming"] as? Bool == true) }
+    }
+
+    @Test(arguments: ["steer", "new_session"])
+    func dialogReplyBypassesAnActiveCommand(_ command: String) async throws {
+        let manager = SessionManager.inMemory("/tmp")
+        let registry = ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
+        let handler: HookHandler = { _, context in
+            let answer = await context.ui.input("Name", nil, options: ExtensionUIDialogOptions(timeout: 1500))
+            #expect(answer == "Ada")
+            if command == "steer" { return InputEventResult.handled }
+            return SessionBeforeSwitchResult(cancel: true)
+        }
+        let hook = LoadedHook(path: "<dialog>", resolvedPath: "<dialog>",
+            handlers: [command == "steer" ? "input" : "session_before_switch": [handler]], isExtension: true)
+        let session = t3aSession(manager: manager, registry: registry, runner: HookRunner([hook], "/tmp", manager, registry))
+        defer { session.dispose() }
+        let dialogRequested = DispatchSemaphore(value: 0)
+        let requestID = LockedState<String?>(nil)
+        let replies = LockedState<[String]>([])
+        let reads = LockedState(0)
+        await runRpcMode(session, output: RpcOutput(write: { item in
+            if item["method"] as? String == "input" {
+                requestID.withLock { $0 = item["id"] as? String }
+                dialogRequested.signal()
+            } else if item["type"] as? String == "response", let id = item["id"] as? String {
+                replies.withLock { $0.append(id) }
+            }
+        }), readInputLine: {
+            let index = reads.withLock { index in defer { index += 1 }; return index }
+            switch index {
+            case 0: return #"{"type":"\#(command)","message":"question","id":"ask"}"#
+            case 1: return #"{"type":"get_state","id":"state"}"#
+            case 2:
+                guard dialogRequested.wait(timeout: .now() + 2) == .success, let id = requestID.withLock({ $0 }) else { return nil }
+                return #"{"type":"hook_ui_response","id":"\#(id)","value":"Ada"}"#
+            default: return nil
+            }
+        })
+        #expect(replies.withLock { $0 } == ["ask", "state"])
     }
 
     @Test(arguments: [true, false])
@@ -306,34 +338,18 @@ extension T3aRpcTests {
 }
 
 extension T3aRpcTests {
-    @available(macOS 26.0, *)
-    @Test func rejectedDeferredPromptRespondsOnce() async throws {
-        let current = LockedState<AgentSession?>(nil)
-        let pending = LockedState<Task<Void, Never>?>(nil)
-        let replies = LockedState<[[String: AnyCodable]]>([])
-        let output = RpcOutput(write: { reply in
-            replies.withLock { $0.append(reply.mapValues(AnyCodable.init)) }
-        })
-        let fail = RegisteredCommand(name: "fail", handler: { _, _ in
-            throw AgentSessionError.alreadyProcessingQueue
-        })
+    private static func settlementSession(command: RegisteredCommand) -> AgentSession {
         let manager = SessionManager.inMemory("/tmp")
         let registry = ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
         registry.authStorage.setRuntimeApiKey("test", "test-key")
         let hook = LoadedHook(path: "<deferred>", resolvedPath: "<deferred>", handlers: [
-            "agent_settled": [{ _, _ in
-                let session = try #require(current.withLock { $0 })
-                // Enter dispatch before this hook returns and the session drains its deferred actions.
-                let request = Task.immediate {
-                    _ = await dispatchRpcCommand("prompt", ["id": "deferred", "message": "/fail"], session, output)
-                }
-                pending.withLock { $0 = request }
+            "agent_settled": [{ _, context in
+                let answer = await context.ui.input("Finish settlement", nil, options: ExtensionUIDialogOptions(timeout: 3000))
+                #expect(answer == "yes")
                 return nil
             }]
-        ], commands: ["fail": fail], isExtension: true)
+        ], commands: [command.name: command], isExtension: true)
         let session = t3aSession(manager: manager, registry: registry, runner: HookRunner([hook], "/tmp", manager, registry))
-        current.withLock { $0 = session }
-        defer { current.withLock { $0 = nil }; session.dispose() }
         session.agent.streamFn = { model, _, _ in
             let stream = AssistantMessageEventStream()
             let message = t3aAssistant(model)
@@ -342,21 +358,123 @@ extension T3aRpcTests {
             return stream
         }
 
-        try await session.prompt("start")
-        let request = try #require(pending.withLock { $0 })
-        let deadline = Task {
-            try await Task.sleep(for: .seconds(15))
-            Issue.record("The deferred prompt did not return its response")
-            request.cancel()
-        }
-        defer { deadline.cancel() }
-        await request.value
+        return session
+    }
+
+    @Test func rejectedDeferredPromptRespondsOnce() async throws {
+        let fail = RegisteredCommand(name: "fail", handler: { _, _ in
+            throw AgentSessionError.alreadyProcessingQueue
+        })
+        let session = Self.settlementSession(command: fail)
+        defer { session.dispose() }
+        let dialog = DispatchSemaphore(value: 0), state = DispatchSemaphore(value: 0)
+        let dialogID = LockedState("")
+        let replies = LockedState<[[String: AnyCodable]]>([])
+        let reads = LockedState(0)
+        await runRpcMode(session, output: RpcOutput(write: { event in
+            if event["type"] as? String == "hook_ui_request", let id = event["id"] as? String {
+                dialogID.withLock { $0 = id }
+                dialog.signal()
+            }
+            if event["type"] as? String == "response" {
+                replies.withLock { $0.append(event.mapValues(AnyCodable.init)) }
+                if event["id"] as? String == "state" { state.signal() }
+            }
+        }), readInputLine: {
+            let index = reads.withLock { n in defer { n += 1 }; return n }
+            switch index {
+            case 0: return #"{"type":"prompt","id":"first","message":"start"}"#
+            case 1:
+                guard dialog.wait(timeout: .now() + 2) == .success else { return nil }
+                return #"{"type":"prompt","id":"deferred","message":"/fail"}"#
+            case 2: return #"{"type":"get_state","id":"state"}"#
+            case 3:
+                guard state.wait(timeout: .now() + 2) == .success else { return nil }
+                return #"{"type":"hook_ui_response","id":"\#(dialogID.withLock { $0 })","value":"yes"}"#
+            default: return nil
+            }
+        })
         let sent = replies.withLock { $0 }
-        #expect(sent.count == 1)
-        let reply = try #require(sent.first)
-        #expect(reply["id"]?.value as? String == "deferred")
+        #expect(sent.compactMap { $0["id"]?.value as? String } == ["first", "state", "deferred"])
+        let reply = try #require(sent.last)
+        #expect(reply["command"]?.value as? String == "prompt")
         #expect(reply["success"]?.value as? Bool == false)
-        #expect(reply["error"]?.value as? String == "Prompt preflight returned no disposition")
+        #expect(reply["error"]?.value as? String == AgentSessionError.alreadyProcessingQueue.localizedDescription)
+    }
+
+    @Test func eofAfterDeferredPromptLosesBothCallbacks() async {
+        // A stuck pending command cannot be cancelled by the test task.
+        await #expect(processExitsWith: .success) {
+            try await Self.checkEOFWithReleasedCallbacks()
+        }
+    }
+
+    private static func checkEOFWithReleasedCallbacks() async throws {
+        let executed = LockedState<[String]>([])
+        let drained = DispatchSemaphore(value: 0)
+        let session = settlementSession(command: RegisteredCommand(name: "probe", handler: { argument, _ in
+            executed.withLock { $0.append(argument) }
+            if argument == "dropped" { drained.signal() }
+        }))
+        defer { session.dispose() }
+        let callbacks = LockedState<PromptOptions?>(nil)
+        let dialog = DispatchSemaphore(value: 0)
+        let dialogID = LockedState("")
+        let replies = LockedState<[[String: AnyCodable]]>([])
+        let reads = LockedState(0)
+        let eof = LockedState<ContinuousClock.Instant?>(nil)
+        await runRpcMode(session, output: RpcOutput(write: { event in
+            if event["type"] as? String == "hook_ui_request", let id = event["id"] as? String {
+                dialogID.withLock { $0 = id }
+                dialog.signal()
+            }
+            if event["type"] as? String == "response" {
+                replies.withLock { $0.append(event.mapValues(AnyCodable.init)) }
+            }
+        }), submitPrompt: { message, options in
+            guard message == "/probe dropped", var forwarded = options else {
+                return try await session.submitPrompt(message, options: options)
+            }
+            // Both prompts use the real settlement queue. For one prompt the test owns
+            // the RPC callbacks and can release them before the session drains the queue.
+            callbacks.withLock { $0 = options }
+            forwarded.preflightResult = { value in callbacks.withLock { $0 }?.preflightResult?(value) }
+            forwarded.deferredPreflightError = { error in callbacks.withLock { $0 }?.deferredPreflightError?(error) }
+            return try await session.submitPrompt(message, options: forwarded)
+        }, readInputLine: {
+            let index = reads.withLock { n in defer { n += 1 }; return n }
+            switch index {
+            case 0: return #"{"type":"prompt","id":"first","message":"start"}"#
+            case 1:
+                guard dialog.wait(timeout: .now() + 5) == .success else { _exit(11) }
+                return #"{"type":"prompt","id":"retained","message":"/probe retained"}"#
+            case 2: return #"{"type":"prompt","id":"dropped","message":"/probe dropped"}"#
+            case 3: return #"{"type":"abort","id":"abort"}"#
+            case 4:
+                let deadline = ContinuousClock.now + .seconds(2)
+                while !session.isRunAbortRequested && ContinuousClock.now < deadline {
+                    Thread.sleep(forTimeInterval: 0.001)
+                }
+                guard session.isRunAbortRequested, executed.withLock({ $0.isEmpty }),
+                      callbacks.withLock({ $0 != nil }) else { _exit(12) }
+                callbacks.withLock { $0 = nil }
+                return #"{"type":"hook_ui_response","id":"\#(dialogID.withLock { $0 })","value":"yes"}"#
+            default:
+                guard drained.wait(timeout: .now() + 5) == .success else { _exit(13) }
+                eof.withLock { $0 = .now }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 2) { _exit(124) }
+                return nil
+            }
+        })
+        let ended = try #require(eof.withLock { $0 })
+        try #require(ended.duration(to: .now) < .seconds(2))
+        try #require(executed.withLock { $0 } == ["retained", "dropped"])
+        let sent = replies.withLock { $0 }
+        try #require(sent.count == 3)
+        try #require(Set(sent.compactMap { $0["id"]?.value as? String }) == ["first", "retained", "abort"])
+        try #require(sent.allSatisfy { $0["success"]?.value as? Bool == true })
+        let kept = try #require(sent.first { $0["id"]?.value as? String == "retained" })
+        try #require((kept["data"]?.value as? [String: String])?["disposition"] == "handled")
     }
 }
 

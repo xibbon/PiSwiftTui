@@ -35,6 +35,26 @@ struct T1KeybindingTests {
         try withFile(document, check: check)
     }
 
+    @Test func effectiveAppBindingsMatchBothActionNames() throws {
+        try withBindings([
+            "app.clear": "alt+k", "clear": "ctrl+k",
+            "app.interrupt": "ctrl+k", "app.model.select": [], "exit": "alt+x",
+        ]) { manager in
+            let effective = manager.getEffectiveConfig()
+            for (name, action, keys): (String, AppAction, [KeyId]) in [
+                ("app.clear", .clear, ["alt+k"]),
+                ("app.model.select", .selectModel, []),
+                ("app.exit", .exit, ["alt+x"]),
+                ("app.interrupt", .interrupt, ["ctrl+k"]),
+                ("app.suspend", .suspend, ["ctrl+z"]),
+            ] {
+                #expect(manager.getKeys(action) == keys)
+                #expect(effective[name] == keys)
+                #expect(effective[action.rawValue] == keys)
+            }
+        }
+    }
+
     @Test func fileKeyGrammar() throws {
         var bindings: [String: Any] = [:]
         for (index, key) in validKeys.enumerated() { bindings["extension.valid.\(index)"] = key }

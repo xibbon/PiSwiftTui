@@ -39,6 +39,31 @@ func sessionPickerPublishesAndCancelsFlatDirectoryScans(allProjects: Bool) async
     await #expect(throws: CancellationError.self) { try await scan.value }
 }
 
+@Test func inMemoryPickerUsesEnvironmentBeforeSettings() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("pi-picker-env-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let settings = SettingsManager.inMemory()
+    settings.setSessionDir(root.appendingPathComponent("settings").path)
+    let directory = root.appendingPathComponent("env").path
+    let current = SessionManager.create(root.appendingPathComponent("current").path, directory)
+    let other = SessionManager.create(root.appendingPathComponent("other").path, directory)
+    for manager in [current, other] {
+        try manager.appendMessageChecked(.user(UserMessage(content: .text("Saved session"))))
+    }
+    let resolved = configuredSessionDirectory(settingsManager: settings,
+        environment: [ENV_CODING_AGENT_SESSION_DIR: directory])
+    let manager = SessionManager.inMemory(current.getCwd())
+    let loaders = sessionPickerLoaders(for: manager, fallbackSessionDir: resolved)
+    let currentSessions = try await loaders.current { _, _, _ in }
+    let allSessions = try await loaders.all { _, _, _ in }
+    #expect(currentSessions.map(\.id) == [current.getSessionId()])
+    #expect(Set(allSessions.map(\.id)) == [current.getSessionId(), other.getSessionId()])
+
+    manager.setSessionFile(try #require(other.getSessionFile()))
+    let refreshed = try await loaders.current { _, _, _ in }
+    #expect(refreshed.map(\.id) == [other.getSessionId()])
+}
+
 // MARK: - shortenPath tests
 
 @Test func shortenPathReplacesHomeWithTilde() {

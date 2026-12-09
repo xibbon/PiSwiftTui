@@ -279,6 +279,41 @@ struct InteractiveRebindTests {
         #expect(mode.chatContainer.render(width: 80).joined().contains("replacement UI ready"))
     }
 
+    @Test(.enabled(if: getSessionDirEnvironmentOverride() == nil))
+    func inMemoryResumeUsesConfiguredSessionDirectoryForBothTabs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("pi-picker-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent("settings").path
+        for (project, message) in [("current", "Current project marker"), ("other", "Other project marker")] {
+            let manager = SessionManager.create(root.appendingPathComponent(project).path, directory)
+            try manager.appendMessageChecked(.user(UserMessage(content: .text(message))))
+        }
+        let session = t3aSession(manager: .inMemory(root.appendingPathComponent("current").path))
+        defer { session.dispose() }
+        session.settingsManager.setSessionDir(directory)
+        let tui = TUI(terminal: RebindTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor)
+        tui.start()
+        defer { tui.stop() }
+
+        await mode.handleEditorSubmit("/resume")
+        let picker = try #require(tui.getFocusedComponent() as? SessionSelectorComponent)
+        for _ in 0..<200 where !picker.render(width: 120).joined().contains("Current project marker") {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let current = picker.render(width: 120).joined()
+        #expect(current.contains("Current project marker"))
+        #expect(!current.contains("Other project marker"))
+        picker.handleInput("\t")
+        for _ in 0..<200 where !picker.render(width: 120).joined().contains("Other project marker") {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let all = picker.render(width: 120).joined()
+        #expect(all.contains("Current project marker"))
+        #expect(all.contains("Other project marker"))
+    }
+
     @Test func resumeReportsFileDamagedAfterListingAndKeepsCurrentSession() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-tui-resume-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

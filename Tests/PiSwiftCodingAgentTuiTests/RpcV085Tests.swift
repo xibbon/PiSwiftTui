@@ -120,6 +120,35 @@ import PiSwiftCodingAgent
         #expect(queued.followUp == ["hooked: second"])
     }
 
+    @Test func compactRegistersBeforeStateAndAbort() async throws {
+        let session = makeRpcV085Session { event, _ in
+            guard let compact = event as? SessionBeforeCompactEvent else { return nil }
+            let deadline = ContinuousClock.now + .seconds(2)
+            while compact.signal?.isCancelled != true && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(compact.signal?.isCancelled == true)
+            return SessionBeforeCompactResult(cancel: true)
+        }
+        defer { session.dispose() }
+        let lines = LockedState([
+            #"{"type":"compact","id":"compact"}"#,
+            #"{"type":"get_state","id":"state"}"#,
+            #"{"type":"abort","id":"abort"}"#,
+        ])
+        let replies = LockedState<[[String: AnyCodable]]>([])
+        await runRpcMode(session, output: RpcOutput(write: { event in
+            if event["type"] as? String == "response" {
+                replies.withLock { $0.append(event.mapValues(AnyCodable.init)) }
+            }
+        }), readInputLine: { lines.withLock { $0.isEmpty ? nil : $0.removeFirst() } })
+        let sent = replies.withLock { $0 }
+        let state = try #require(sent.first { $0["id"]?.value as? String == "state" }?["data"]?.value as? [String: Any])
+        #expect(state["isCompacting"] as? Bool == true)
+        #expect(sent.first { $0["id"]?.value as? String == "compact" }?["success"]?.value as? Bool == false)
+        #expect(sent.first { $0["id"]?.value as? String == "abort" }?["success"]?.value as? Bool == true)
+    }
+
     @Test func abortRequestCancelsManualCompaction() async throws {
         let started = LockedState(false)
         let handler: HookHandler = { event, _ in

@@ -4893,7 +4893,8 @@ public final class InteractiveMode {
     @MainActor
     private func showSessionSelector() {
         guard let session else { return }
-        let loaders = sessionPickerLoaders(for: session.sessionManager)
+        let loaders = sessionPickerLoaders(for: session.sessionManager,
+            fallbackSessionDir: configuredSessionDirectory(settingsManager: session.settingsManager))
         showSelector { done in
             let selector = SessionSelectorComponent(
                 currentSessionsLoader: loaders.current,

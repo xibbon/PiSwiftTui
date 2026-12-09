@@ -48,19 +48,27 @@ func resolveSessionArgument(
 ) async -> ResolvedSessionArgument {
     if isSessionPathArgument(argument) { return .path(resolveSessionPathArgument(argument, cwd: cwd)) }
 
-    let localDir = sessionDir ?? getDefaultSessionDir(cwd: cwd, agentDir: agentDir)
+    let explicit = sessionDir.flatMap { $0.isEmpty ? nil : sessionDirectoryURL($0).path }
+    let localDir = explicit ?? getDefaultSessionDir(cwd: cwd, agentDir: agentDir)
     if let exact = SessionManager.findById(cwd, argument, localDir) { return .local(exact) }
     let local = await SessionManager.list(cwd, localDir)
     if let prefix = local.first(where: { $0.id.hasPrefix(argument) }) { return .local(prefix.path) }
 
     let all: [SessionInfo]
-    if let customDir = SessionManager.create(cwd, sessionDir).getCustomSessionDir() {
-        all = await SessionManager.listAll(customSessionDir: customDir)
-    } else {
+    if isProfileSessionDir(localDir, cwd: cwd, agentDir: agentDir) {
         all = await SessionManager.listAll(inAgentDir: agentDir)
+    } else {
+        all = await SessionManager.listAll(customSessionDir: localDir)
     }
     if let match = all.first(where: { $0.id == argument }) ?? all.first(where: { $0.id.hasPrefix(argument) }) {
         return .global(path: match.path, cwd: match.cwd)
     }
     return .notFound(argument)
+}
+
+private func sessionDirectoryURL(_ path: String) -> URL {
+    if path.hasPrefix("file://"), let url = URL(string: path), url.isFileURL {
+        return url.standardizedFileURL
+    }
+    return URL(fileURLWithPath: (path as NSString).expandingTildeInPath).standardizedFileURL
 }

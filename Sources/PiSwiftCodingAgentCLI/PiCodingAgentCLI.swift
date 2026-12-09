@@ -203,13 +203,12 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         initTheme(themeName, enableWatcher: isInteractive)
         time("initTheme")
 
+        var resolvedSessionDirArgs = parsed
+        resolvedSessionDirArgs.sessionDir = configuredSessionDirectory(parsed.sessionDir, settingsManager: settingsManager)
         var resumeSession: String? = nil
         if parsed.resume == true {
             _ = KeybindingsManager.create()
-            let sessionDir = parsed.sessionDir
-                ?? getSessionDirEnvironmentOverride()
-                ?? settingsManager.getSessionDir()
-            let loaders = sessionPickerLoaders(for: SessionManager.create(cwd, sessionDir))
+            let loaders = sessionPickerLoaders(for: SessionManager.create(cwd, resolvedSessionDirArgs.sessionDir))
             resumeSession = await selectSession(
                 settingsManager: settingsManager,
                 projectTrusted: trust.trusted,
@@ -222,16 +221,6 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             }
         }
 
-        // v0.63.0 / v0.68.1 / v0.79.4: CLI --session-dir takes precedence; otherwise use
-        // PI_CODING_AGENT_SESSION_DIR, then settings.json sessionDir.
-        var resolvedSessionDirArgs = parsed
-        if resolvedSessionDirArgs.sessionDir == nil {
-            if let envDir = getSessionDirEnvironmentOverride() {
-                resolvedSessionDirArgs.sessionDir = envDir
-            } else if let settingsDir = settingsManager.getSessionDir(), !settingsDir.isEmpty {
-                resolvedSessionDirArgs.sessionDir = settingsDir
-            }
-        }
         var selectedSessionManager: SessionManager
         if let sessionArgument = resolvedSessionDirArgs.session {
             do {

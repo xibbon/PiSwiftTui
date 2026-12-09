@@ -56,21 +56,29 @@ final class SessionRunLifecycle: Sendable {
             current.session = nil
             current.runtime = nil
             let shutdown = Task {
-                trace("lifecycle abort begin")
-                await value.abort()
-                trace("lifecycle abort end; hook begin")
-                if let hookRunner = value.hookRunner {
-                    _ = await hookRunner.emit(SessionShutdownEvent())
+                var next: AgentSession? = value
+                var processed: [AgentSession] = []
+                while let session = next, !processed.contains(where: { $0 === session }) {
+                    processed.append(session)
+                    trace("lifecycle abort begin")
+                    await session.abort()
+                    trace("lifecycle abort end; hook begin")
+                    if let hookRunner = session.hookRunner {
+                        _ = await hookRunner.emit(SessionShutdownEvent())
+                    }
+                    trace("lifecycle hook end; custom tools begin")
+                    await session.emitCustomToolSessionEvent(.shutdown)
+                    trace("lifecycle custom tools end; dispose begin")
+                    if let runtime {
+                        // A completed switch has already disposed the outgoing session.
+                        if runtime.session === session { runtime.dispose() }
+                    } else {
+                        session.dispose()
+                    }
+                    trace("lifecycle dispose end; credentials begin")
+                    await session.modelRegistry.settleCredentialWrites()
+                    next = runtime?.session
                 }
-                trace("lifecycle hook end; custom tools begin")
-                await value.emitCustomToolSessionEvent(.shutdown)
-                trace("lifecycle custom tools end; dispose begin")
-                let registry = value.modelRegistry
-                if let runtime, runtime.session === value { runtime.dispose() } else { value.dispose() }
-                trace("lifecycle dispose end; credentials begin")
-                // v1.5.2 b2cb62923: a refresh may already have replaced a credential.
-                // Wait for its disk write before ending the process-wide shells.
-                await registry.settleCredentialWrites()
                 trace("lifecycle credentials end; shells begin")
                 killTrackedDetachedChildren()
                 trace("lifecycle shells end")
