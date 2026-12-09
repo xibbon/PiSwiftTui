@@ -213,7 +213,6 @@ struct PrintAPIKeySubcommand: AsyncParsableCommand {
             kind: .apiKey,
             provider: context.provider,
             model: context.model,
-            minimumOAuthValidityMs: defaultOAuthMinimumValidityMs,
             registry: context.registry,
             authStorage: context.authStorage
         )
@@ -243,7 +242,7 @@ struct PrintBearerTokenSubcommand: AsyncParsableCommand {
             kind: .bearerToken,
             provider: context.provider,
             model: context.model,
-            minimumOAuthValidityMs: minimumValidity?.milliseconds ?? defaultOAuthMinimumValidityMs,
+            minimumOAuthValidityMs: minimumValidity?.milliseconds ?? defaultBearerTokenValidityMs,
             registry: context.registry,
             authStorage: context.authStorage
         )
@@ -293,6 +292,8 @@ struct CLICommandResult: Sendable {
         CLICommandResult(stdout: nil, stderr: stderr, exitCode: 1)
     }
 }
+
+private let defaultBearerTokenValidityMs = 30 * 60 * 1_000.0
 
 enum CredentialPrintKind: Sendable {
     case apiKey
@@ -383,7 +384,7 @@ func runAuthCheck(
     switch resolveAuthProvider(provider: cliProvider, model: cliModel, registry: registry) {
     case .failure(let message):
         return .failure(message)
-    case .success(let provider):
+    case .success(let provider, _):
         guard knownProvider(provider, registry: registry) else {
             return .failure("Unknown provider \"\(provider)\". Use --list-models to see available providers.")
         }
@@ -414,61 +415,55 @@ func runCredentialPrint(
     kind: CredentialPrintKind,
     provider cliProvider: String?,
     model cliModel: String?,
-    minimumOAuthValidityMs: Double = defaultOAuthMinimumValidityMs,
+    minimumOAuthValidityMs: Double = defaultBearerTokenValidityMs,
     registry: ModelRegistry,
     authStorage: AuthStorage
 ) async -> CLICommandResult {
-    await registry.resolveUnknownStoredProviderAuth()
-    if cliProvider?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
-        guard let model = cliModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
-            return .failure("Specify --provider <provider> or --model <model>.")
-        }
-        let models = resolveCredentialPrintModels(
-            model,
-            providers: authStorage.listCredentials().map(\.providerId),
-            availableModels: registry.getAll()
-        )
-        guard !models.isEmpty else {
-            return .failure("Model \"\(model)\" not found. Use --list-models to see available models.")
-        }
-
-        var credentials: [(provider: String, value: String)] = []
-        for model in models {
-            let result = await credentialPrintForProvider(
-                kind: kind,
-                provider: model.provider,
-                minimumOAuthValidityMs: minimumOAuthValidityMs,
-                authStorage: authStorage
-            )
-            if result.exitCode == 0, let credential = result.stdout {
-                credentials.append((model.provider, credential))
-            }
-        }
-        if credentials.count == 1 {
-            return .success(credentials[0].value)
-        }
-        if credentials.isEmpty {
-            let type = kind == .apiKey ? "API key" : "OAuth bearer token"
-            return .failure("No usable \(type) is configured")
-        }
-        let providers = credentials.map(\.provider).joined(separator: ", ")
-        return .failure("Multiple configured providers matched (\(providers)). Specify --provider.")
-    }
-
-    switch resolveAuthProvider(provider: cliProvider, model: cliModel, registry: registry) {
-    case .failure(let message):
-        return .failure(message)
-    case .success(let provider):
+    let models: [Model]
+    if let provider = cliProvider?.trimmingCharacters(in: .whitespacesAndNewlines), !provider.isEmpty {
         guard knownProvider(provider, registry: registry) else {
             return .failure("Unknown provider \"\(provider)\". Use --list-models to see available providers.")
         }
-        return await credentialPrintForProvider(
-            kind: kind,
-            provider: provider,
-            minimumOAuthValidityMs: minimumOAuthValidityMs,
-            authStorage: authStorage
-        )
+        switch resolveAuthProvider(provider: provider, model: cliModel, registry: registry) {
+        case .failure(let message):
+            return .failure(message)
+        case .success(let provider, let model):
+            if let error = credentialTypeError(kind: kind, provider: provider, authStorage: authStorage) {
+                return .failure(error)
+            }
+            guard let model else {
+                return await credentialPrintForProvider(kind: kind, provider: provider,
+                    minimumOAuthValidityMs: minimumOAuthValidityMs, authStorage: authStorage)
+            }
+            models = [model]
+        }
+    } else {
+        guard let model = cliModel?.trimmingCharacters(in: .whitespacesAndNewlines), !model.isEmpty else {
+            return .failure("Specify --provider <provider> or --model <model>.")
+        }
+        models = registry.credentialModels(matching: model)
+        guard !models.isEmpty else {
+            return .failure("Model \"\(model)\" not found. Use --list-models to see available models.")
+        }
     }
+
+    var credentials: [(provider: String, value: String)] = []
+    for model in models {
+        if let value = await registry.credential(for: model, type: kind == .apiKey ? .apiKey : .oauth,
+            minimumOAuthValidityMs: kind == .bearerToken ? minimumOAuthValidityMs : nil),
+           !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            credentials.append((model.provider, value))
+        }
+    }
+    if credentials.count == 1 {
+        return .success(credentials[0].value)
+    }
+    if credentials.isEmpty {
+        let type = kind == .apiKey ? "API key" : "OAuth bearer token"
+        return .failure("No usable \(type) is configured")
+    }
+    let providers = credentials.map(\.provider).joined(separator: ", ")
+    return .failure("Multiple configured providers matched (\(providers)). Specify --provider.")
 }
 
 private func credentialPrintForProvider(
@@ -479,9 +474,6 @@ private func credentialPrintForProvider(
 ) async -> CLICommandResult {
     switch kind {
     case .apiKey:
-        if case .oauth? = authStorage.get(provider) {
-            return .failure("Provider \"\(provider)\" is configured with OAuth, not an API key.")
-        }
         guard let credential = await authStorage.getApiKey(provider),
               !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failure("No usable API key is configured for \(provider).")
@@ -489,9 +481,6 @@ private func credentialPrintForProvider(
         return .success(credential)
 
     case .bearerToken:
-        guard case .oauth? = authStorage.get(provider) else {
-            return .failure("Provider \"\(provider)\" is not configured with an OAuth bearer token.")
-        }
         let requiredValidity = max(defaultOAuthMinimumValidityMs, minimumOAuthValidityMs)
         guard await authStorage.getApiKey(
             provider,
@@ -506,6 +495,13 @@ private func credentialPrintForProvider(
         }
         return .success(refreshed.access)
     }
+}
+
+private func credentialTypeError(kind: CredentialPrintKind, provider: String, authStorage: AuthStorage) -> String? {
+    if case .oauth? = authStorage.get(provider) {
+        return kind == .apiKey ? "Provider \"\(provider)\" is configured with OAuth, not an API key" : nil
+    }
+    return kind == .bearerToken ? "Provider \"\(provider)\" is not configured with an OAuth bearer token" : nil
 }
 
 func runModelsUpdate(
@@ -546,7 +542,7 @@ func runModelsUpdate(
 }
 
 private enum AuthProviderResolution {
-    case success(String)
+    case success(String, Model?)
     case failure(String)
 }
 
@@ -565,7 +561,7 @@ private func resolveAuthProvider(
         let canonical = registry.getAll().first {
             $0.provider.caseInsensitiveCompare(requested) == .orderedSame
         }?.provider
-        return .success(canonical ?? requested)
+        return .success(canonical ?? requested, nil)
     }
 
     let resolved = resolveCliModel(
@@ -581,7 +577,7 @@ private func resolveAuthProvider(
     guard let resolvedModel = resolved.model else {
         return .failure("Unable to resolve model \"\(model)\".")
     }
-    return .success(resolvedModel.provider)
+    return .success(resolvedModel.provider, resolvedModel)
 }
 
 private func knownProvider(_ provider: String, registry: ModelRegistry) -> Bool {

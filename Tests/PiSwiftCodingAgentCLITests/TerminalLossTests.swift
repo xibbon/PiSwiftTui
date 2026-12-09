@@ -1,4 +1,5 @@
 import Foundation
+import PiSwiftCodingAgent
 import Testing
 #if canImport(Darwin)
 import Darwin
@@ -153,5 +154,6 @@ func terminalLossWithoutControllingTerminalExitsWith129() throws {
     #expect(result.outputBytes > 0)
     #expect(result.exitStatus == 129)
     #expect(result.elapsedSeconds <= 5)
-    #expect(!FileManager.default.fileExists(atPath: agentDir.appendingPathComponent("crashes.json").path))
+    let log = CrashLog(path: agentDir.appendingPathComponent("crashes.json").path)
+    #expect(log.read().map(\.kind) == [.terminalLost])
 }

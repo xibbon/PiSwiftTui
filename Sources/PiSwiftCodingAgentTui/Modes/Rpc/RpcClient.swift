@@ -281,11 +281,36 @@ public struct RpcAgentEvent: Sendable {
     }
 }
 
+public enum RpcAppendedEntry: Sendable {
+    case usage(UsageEntry)
+    case other([String: AnyCodable])
+}
+
 public enum RpcEvent: Sendable {
     case agent(RpcAgentEvent)
     case hookUI(RpcHookUIRequest)
     case extensionError(RpcExtensionError)
     case unknown([String: AnyCodable])
+
+    /// Read the appended entry. The full event stays available in the unknown case.
+    public var appendedEntry: RpcAppendedEntry? {
+        guard case .unknown(let event) = self,
+              event["type"]?.value as? String == "entry_appended",
+              let entry = event["entry"]?.value as? [String: Any] else { return nil }
+        guard entry["type"] as? String == "usage",
+              let id = entry["id"] as? String, let timestamp = entry["timestamp"] as? String,
+              let kind = entry["kind"] as? String, let provider = entry["provider"] as? String,
+              let model = entry["model"] as? String, var usage = entry["usage"] as? [String: Any] else {
+            return .other(entry.mapValues(AnyCodable.init))
+        }
+        // The shared decoder reads Foundation numbers. AnyCodable returns Int for whole costs.
+        if let cost = usage["cost"] as? [String: Any] {
+            usage["cost"] = cost.mapValues { $0 as AnyObject }
+        }
+        return .usage(UsageEntry(id: id, parentId: entry["parentId"] as? String, timestamp: timestamp,
+                                 kind: kind, provider: provider, model: model,
+                                 usage: usageFromJSONObject(usage), note: entry["note"] as? String))
+    }
 }
 
 public struct RpcClientError: Error, CustomStringConvertible, Sendable {

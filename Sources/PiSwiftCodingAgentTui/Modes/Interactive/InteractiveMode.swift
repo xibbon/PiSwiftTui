@@ -432,7 +432,13 @@ public final class InteractiveMode {
     private var hookEventTask: Task<Void, Never>?
     private var sigcontSource: DispatchSourceSignal?
     private var isShuttingDown = false
+    private var shutdownFinished = false
     private var hasExitedForTerminalError = false
+    private let terminalLossDeadline = TerminalLossDeadline()
+    var scheduleTerminalLossDeadline: TerminalLossDeadline.Schedule = { delay, action in
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay / .seconds(1), execute: action)
+    }
+    var forceTerminalLossExit: @Sendable (Int32) -> Void = { Darwin._exit($0) }
     private var sessionWriteWarning: String?
     private var sessionWriteWarningSessionID: String?
     /// The CLI exits the process. Tests can record the status instead.
@@ -546,7 +552,10 @@ public final class InteractiveMode {
         initialImages: [ImageContent]? = nil
     ) async {
         await initializeIfNeeded()
-        guard !isShuttingDown else { return }
+        guard !isShuttingDown else {
+            await waitForShutdown()
+            return
+        }
         registerShutdownSignalHandlers()
         startBackgroundCatalogRefresh()
         if let session {
@@ -564,16 +573,25 @@ public final class InteractiveMode {
         renderStartupDiagnostics()
         tui?.requestRender(force: true)
         await tui?.waitForRender()
+        guard !isShuttingDown else {
+            await waitForShutdown()
+            return
+        }
         emitOsc133("A") // initial prompt start
 
         if let initialMessage {
             await prompt(initialMessage, images: initialImages)
         }
         for message in initialMessages {
+            guard !isShuttingDown else { break }
             await prompt(message, images: nil)
         }
 
-        guard !isShuttingDown else { return }
+        await waitForShutdown()
+    }
+
+    private func waitForShutdown() async {
+        guard !shutdownFinished else { return }
         await withCheckedContinuation { continuation in
             self.exitContinuation = continuation
         }
@@ -605,7 +623,9 @@ public final class InteractiveMode {
 
         if tui == nil {
             applyInteractiveTerminalCapabilities(session.settingsManager)
-            let created = TUI(terminal: terminalForNewTui, showHardwareCursor: session.settingsManager.getShowHardwareCursor(), logDirectory: getAgentDir())
+            let terminal = terminalForNewTui
+            let checked = terminal is ProcessTerminal ? terminal : InteractiveHostTerminal(terminal, deadline: terminalLossDeadline)
+            let created = TUI(terminal: checked, showHardwareCursor: session.settingsManager.getShowHardwareCursor(), logDirectory: getAgentDir())
             tui = created
             ui = TuiRenderAdapter(created)
         }
@@ -774,12 +794,14 @@ public final class InteractiveMode {
         defaultEditor.onAction(.exit) { [weak self] in self?.handleCtrlD() }
         defaultEditor.onSubmit = { [weak self] text in self?.handleStartupSubmit(text) }
         tui.start()
+        guard !isShuttingDown else { return }
         programStatus.report()
         programResume?.report()
         guard !isShuttingDown else { return }
 
         themeController?.applyFromSettings()
         await themeController?.waitForTerminalColors()
+        guard !isShuttingDown else { return }
 
         refreshStartupHeader()
 
@@ -801,8 +823,10 @@ public final class InteractiveMode {
         rebuildAutocomplete()
         subscribeToAgent()
         await initializeHooksAndCustomTools()
+        guard !isShuttingDown else { return }
         configureKeyHandlers()
         await session.startExtensions()
+        guard !isShuttingDown else { return }
 
         onThemeChange { [weak self] in
             Task { @MainActor in
@@ -2258,6 +2282,7 @@ public final class InteractiveMode {
 
     @MainActor
     func handleSessionEvent(_ event: AgentSessionEvent) {
+        guard !terminalLossDeadline.lost else { return }
         if case .agent(.messageStart) = event { programResume?.reportIfNone() }
         if case .agentSettled = event { programResume?.reportIfNone() }
         if case .agent(.agentStart) = event { reportingManualCompaction = false }
@@ -2279,8 +2304,10 @@ public final class InteractiveMode {
             // Entries committed by extension boundaries (turn_end / agent_before_settle).
             if entriesRenderedByBoundaryCompaction.remove(entry.id) != nil { break }
             switch entry {
-            case .usage(let usageEntry) where usageEntry.kind == "cache_warm":
-                addCacheWarmingUsage(usageEntry)
+            case .usage(let usageEntry):
+                if usageEntry.kind == "cache_warm" {
+                    addCacheWarmingUsage(usageEntry)
+                }
                 scheduleRender()
             case .customMessage(let entry) where entry.display:
                 addMessageToChat(makeHookAgentMessage(HookMessage(customType: entry.customType, content: entry.content, display: entry.display, details: entry.details, timestamp: 0)))
@@ -3299,7 +3326,7 @@ public final class InteractiveMode {
             if let shutdownSession {
                 await shutdownSession()
             } else {
-                await emitSessionShutdownEvents()
+                await emitSessionShutdownEvents(session)
                 killTrackedDetachedChildren()
             }
             guard !hasExitedForTerminalError else { return }
@@ -3316,7 +3343,7 @@ public final class InteractiveMode {
         // Consume delayed terminal capability replies while input is still in raw mode. This
         // prevents them from reaching the parent shell after terminal state is restored.
         tui?.terminal.drainInput(maxMs: 100, idleMs: 10)
-        if !fromSignal { themeController?.dispose() }
+        if !fromSignal && !terminalLossDeadline.lost { themeController?.dispose() }
         stopInteractiveTui()
         if !fromSignal,
            !(tui?.mode == .altScreen && session?.settingsManager.getFullscreenExitOutput() == .resumeHint),
@@ -3329,16 +3356,29 @@ public final class InteractiveMode {
             if let shutdownSession {
                 await shutdownSession()
             } else {
-                await emitSessionShutdownEvents()
+                await emitSessionShutdownEvents(session)
             }
         }
         guard !hasExitedForTerminalError else { return }
         unregisterShutdownSignalHandlers()
         tui?.setIOErrorHandler(nil)
+        terminalLossDeadline.finish()
+        resumeAfterShutdown()
+    }
 
+    private func resumeAfterShutdown() {
+        shutdownFinished = true
         if let continuation = exitContinuation {
             exitContinuation = nil
             continuation.resume()
+        }
+    }
+
+    private func deadlineExitAction() -> @Sendable (Int32) -> Void {
+        let forceExit = forceTerminalLossExit
+        return { [weak self] status in
+            forceExit(status)
+            Task { @MainActor [weak self] in self?.resumeAfterShutdown() }
         }
     }
 
@@ -3347,22 +3387,33 @@ public final class InteractiveMode {
         #if canImport(Darwin)
         _ = fcntl(STDERR_FILENO, F_SETNOSIGPIPE, 1)
         #endif
+        let deadline = terminalLossDeadline
+        let schedule = scheduleTerminalLossDeadline
+        let forceExit = deadlineExitAction()
         tui?.setIOErrorHandler { [weak self] error in
+            guard let self else { return }
+            if error.isTerminalLoss, !deadline.arm(schedule: schedule, forceExit: forceExit) { return }
             if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.handleTerminalIOError(error) }
+                MainActor.assumeIsolated { self.handleReportedTerminalError(error) }
             } else {
-                Task { @MainActor [weak self] in self?.handleTerminalIOError(error) }
+                Task { @MainActor in self.handleReportedTerminalError(error) }
             }
         }
     }
 
     func handleTerminalIOError(_ error: TerminalIOError) {
+        if error.isTerminalLoss,
+           !terminalLossDeadline.arm(schedule: scheduleTerminalLossDeadline, forceExit: deadlineExitAction()) { return }
+        handleReportedTerminalError(error)
+    }
+
+    private func handleReportedTerminalError(_ error: TerminalIOError) {
         guard !hasExitedForTerminalError else { return }
-        // Loss must also end a normal shutdown that is waiting for extension cleanup.
         if error.isTerminalLoss {
-            emergencyTerminalExit()
+            handleTerminalLoss(error)
             return
         }
+        guard !terminalLossDeadline.lost else { return }
         if isShuttingDown {
             finishTerminalErrorExit(1)
             return
@@ -3375,7 +3426,9 @@ public final class InteractiveMode {
         guard !hasExitedForTerminalError else { return }
         tui?.setIOErrorHandler(nil)
         let failure = InteractiveTerminalFailure(error: error)
-        writeTerminalDiagnostic("\(APP_NAME) exiting due to terminal I/O error: \(failure.localizedDescription)\n")
+        if !terminalLossDeadline.lost {
+            writeTerminalDiagnostic("\(APP_NAME) exiting due to terminal I/O error: \(failure.localizedDescription)\n")
+        }
         guard !hasExitedForTerminalError else { return }
         _ = crashLog.append(kind: .uncaughtException, error: failure,
                             sessionFile: session?.sessionManager.getSessionFile(),
@@ -3384,18 +3437,50 @@ public final class InteractiveMode {
         finishTerminalErrorExit(1)
     }
 
-    private func emergencyTerminalExit() {
+    private func handleTerminalLoss(_ error: TerminalIOError) {
+        tui?.setIOErrorHandler(nil)
+        tui?.setSuspendSignalHandler(nil)
+        tui = nil
+        ui = NullRenderRequester()
+        themeController = nil
+        programResume = nil
+        loadingAnimation?.stop()
+        transientStatusAnimation?.stop()
+        unsubscribeFromAgent()
+        footerBranchUnsubscribe?()
+        footerBranchUnsubscribe = nil
+        backgroundCatalogRefreshTask?.cancel()
+        guard !isShuttingDown else { return }
         isShuttingDown = true
         unregisterShutdownSignalHandlers()
-        tui?.setIOErrorHandler(nil)
+        let currentSession = runtime?.session ?? session
+        _ = crashLog.append(kind: .terminalLost, error: InteractiveTerminalFailure(error: error),
+                            sessionFile: currentSession?.sessionFile,
+                            cwd: currentSession?.sessionManager.getCwd() ?? FileManager.default.currentDirectoryPath,
+                            version: version)
         killTrackedDetachedChildren()
-        finishTerminalErrorExit(129)
+        Task {
+            resetExtensionDialogs()
+            mcpUi?.cancelManager()
+            if let shutdownSession {
+                await shutdownSession()
+            } else if let currentSession {
+                await currentSession.abort()
+                await emitSessionShutdownEvents(currentSession)
+                if let runtime { runtime.dispose() } else { currentSession.dispose() }
+                await currentSession.modelRegistry.settleCredentialWrites()
+            }
+            killTrackedDetachedChildren()
+            finishTerminalErrorExit(129)
+        }
     }
 
     private func finishTerminalErrorExit(_ status: Int32) {
+        guard terminalLossDeadline.finish() else { return }
         hasExitedForTerminalError = true
         tui?.setIOErrorHandler(nil)
         exitProcess(status)
+        resumeAfterShutdown()
     }
 
     private func writeTerminalDiagnostic(_ message: String) {
@@ -3409,7 +3494,7 @@ public final class InteractiveMode {
                 if count < 0 && code == EINTR { continue }
                 let error = TerminalIOError.systemCall(operation: .write, descriptor: STDERR_FILENO,
                                                        errno: count == 0 ? EIO : code)
-                if error.isTerminalLoss { emergencyTerminalExit() }
+                if error.isTerminalLoss { handleTerminalIOError(error) }
                 return
             }
         }
@@ -3432,7 +3517,7 @@ public final class InteractiveMode {
         }
     }
 
-    private func emitSessionShutdownEvents() async {
+    private func emitSessionShutdownEvents(_ session: AgentSession?) async {
         guard let session else { return }
         if let hookRunner = session.hookRunner {
             _ = await hookRunner.emit(SessionShutdownEvent())
@@ -3451,7 +3536,7 @@ public final class InteractiveMode {
             let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
             source.setEventHandler { [weak self] in
                 Task { @MainActor in
-                    guard let self else { return }
+                    guard let self, !self.terminalLossDeadline.lost else { return }
                     self.shutdownSignalCount += 1
                     if self.shutdownSignalCount > 1 {
                         self.exitProcess(sig == SIGHUP ? 129 : 143)
@@ -3898,7 +3983,7 @@ public final class InteractiveMode {
     }
 
     func prompt(_ text: String, images: [ImageContent]?) async {
-        guard let session else { return }
+        guard !isShuttingDown, let session else { return }
         if Self.usesMcpManager(text), mcpUi != nil,
            session.hookRunner?.getCommand("mcp")?.sourceInfo?.path == "builtin:mcp" {
             _ = await handleHookCommand(text.trimmingCharacters(in: .whitespacesAndNewlines))
@@ -3906,6 +3991,7 @@ public final class InteractiveMode {
         }
         emitOsc133("B") // command start — user submitted
         emitOsc133("C") // command executed — processing started
+        guard !isShuttingDown else { return }
         do {
             try await session.prompt(text, options: PromptOptions(expandSlashCommands: nil, images: images))
         } catch {
@@ -5506,7 +5592,13 @@ public final class InteractiveMode {
 
     @MainActor
     func announceSavedCrashIfNeeded() {
-        guard let crash = crashLog.takeUnannounced() else { return }
+        guard !terminalLossDeadline.lost, let crash = crashLog.takeUnannounced() else { return }
+        if crash.kind == .terminalLost {
+            let date = ISO8601DateFormatter().date(from: crash.timestamp)
+            let when = date?.formatted(date: .numeric, time: .standard) ?? crash.timestamp
+            showWarning("\(APP_NAME) exited on \(when) because its terminal went away (\(crash.message)). Use /resume to continue that session.")
+            return
+        }
         showWarning("Pi crashed during the previous session. Use /bug to export a report.")
         let paths = session?.resourceLoader.getExtensions().paths ?? []
         let extensions = paths.map { path in

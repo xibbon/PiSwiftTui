@@ -47,32 +47,33 @@ final class SessionRunLifecycle: Sendable {
         if value != nil { killTrackedDetachedChildren() }
     }
 
-    func shutdownAndDispose() async {
+    func shutdownAndDispose(trace: @escaping @Sendable (String) -> Void = pt3SignalTrace) async {
         let shutdown = state.withLock { current -> Task<Void, Never>? in
             if let shutdown = current.shutdown { return shutdown }
             guard !current.claimed, let value = current.runtime?.session ?? current.session else { return nil }
+            let runtime = current.runtime
             current.claimed = true
             current.session = nil
             current.runtime = nil
             let shutdown = Task {
-                pt3SignalTrace("lifecycle abort begin")
+                trace("lifecycle abort begin")
                 await value.abort()
-                pt3SignalTrace("lifecycle abort end; hook begin")
+                trace("lifecycle abort end; hook begin")
                 if let hookRunner = value.hookRunner {
                     _ = await hookRunner.emit(SessionShutdownEvent())
                 }
-                pt3SignalTrace("lifecycle hook end; custom tools begin")
+                trace("lifecycle hook end; custom tools begin")
                 await value.emitCustomToolSessionEvent(.shutdown)
-                pt3SignalTrace("lifecycle custom tools end; dispose begin")
+                trace("lifecycle custom tools end; dispose begin")
                 let registry = value.modelRegistry
-                value.dispose()
-                pt3SignalTrace("lifecycle dispose end; credentials begin")
+                if let runtime, runtime.session === value { runtime.dispose() } else { value.dispose() }
+                trace("lifecycle dispose end; credentials begin")
                 // v1.5.2 b2cb62923: a refresh may already have replaced a credential.
                 // Wait for its disk write before ending the process-wide shells.
                 await registry.settleCredentialWrites()
-                pt3SignalTrace("lifecycle credentials end; shells begin")
+                trace("lifecycle credentials end; shells begin")
                 killTrackedDetachedChildren()
-                pt3SignalTrace("lifecycle shells end")
+                trace("lifecycle shells end")
             }
             current.shutdown = shutdown
             return shutdown

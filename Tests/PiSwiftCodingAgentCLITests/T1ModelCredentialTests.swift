@@ -254,22 +254,21 @@ struct T1ModelCredentialTests {
 
     @Test func modelOnlyBearerPrintEvaluatesValidityForEveryProvider() async {
         let fixture = T1ModelFixture()
-        defer { fixture.close() }
-        let providers = [fixture.source + "-a", fixture.source + "-b"]
+        let providers = [OAuthProvider.openAI.rawValue, OAuthProvider.openAICodex.rawValue]
+        let model = "gpt-5.6-sol"
         let now = Date().timeIntervalSince1970 * 1000
-        for provider in providers { fixture.add(provider, ids: [fixture.source]) }
         fixture.auth.set(providers[0], credential: .oauth(OAuthCredential(
             access: "too-short", refresh: nil, expires: now + 1000)))
         fixture.auth.set(providers[1], credential: .oauth(OAuthCredential(
             access: "usable-token", refresh: nil, expires: now + 3_600_000)))
-        let single = await runCredentialPrint(kind: .bearerToken, provider: nil, model: fixture.source,
+        let single = await runCredentialPrint(kind: .bearerToken, provider: nil, model: model,
                                              minimumOAuthValidityMs: 1_800_000,
                                              registry: fixture.registry, authStorage: fixture.auth)
         #expect(single.exitCode == 0)
         #expect(single.stdout == "usable-token")
         fixture.auth.set(providers[0], credential: .oauth(OAuthCredential(
             access: "other-usable-token", refresh: nil, expires: now + 3_600_000)))
-        let multiple = await runCredentialPrint(kind: .bearerToken, provider: nil, model: fixture.source,
+        let multiple = await runCredentialPrint(kind: .bearerToken, provider: nil, model: model,
                                                minimumOAuthValidityMs: 1_800_000,
                                                registry: fixture.registry, authStorage: fixture.auth)
         #expect(multiple.exitCode == 1)
@@ -277,7 +276,7 @@ struct T1ModelCredentialTests {
         #expect(multiple.stderr == "Multiple configured providers matched (\(providers.joined(separator: ", "))). Specify --provider.")
         fixture.auth.remove(providers[0])
         fixture.auth.set(providers[1], credential: .apiKey(ApiKeyCredential(key: "wrong-type")))
-        let unavailable = await runCredentialPrint(kind: .bearerToken, provider: nil, model: fixture.source,
+        let unavailable = await runCredentialPrint(kind: .bearerToken, provider: nil, model: model,
                                                   registry: fixture.registry, authStorage: fixture.auth)
         #expect(unavailable.exitCode == 1)
         #expect(unavailable.stderr == "No usable OAuth bearer token is configured")

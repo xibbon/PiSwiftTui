@@ -328,16 +328,17 @@ private struct TestRefreshError: Error, LocalizedError, Sendable {
     var errorDescription: String? { message }
 }
 
-private struct TestCLIResult {
+struct TestCLIResult {
     var status: Int32
     var stdout: String
     var stderr: String
 }
 
-private func runTestCLI(
+func runTestCLI(
     _ arguments: [String],
     agentDirectory: URL,
-    environmentOverrides: [String: String] = [:]
+    environmentOverrides: [String: String] = [:],
+    mergeOutput: Bool = false
 ) throws -> TestCLIResult {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: testCLIPath())
@@ -353,12 +354,12 @@ private func runTestCLI(
     let stdout = Pipe()
     let stderr = Pipe()
     process.standardOutput = stdout
-    process.standardError = stderr
+    process.standardError = mergeOutput ? stdout : stderr
     try process.run()
     let outputReader = TestPipeReader(stdout)
-    let errorReader = TestPipeReader(stderr)
+    let errorReader = mergeOutput ? nil : TestPipeReader(stderr)
     let outputData = outputReader.wait()
-    let errorData = errorReader.wait()
+    let errorData = errorReader?.wait() ?? Data()
     process.waitUntilExit()
 
     return TestCLIResult(

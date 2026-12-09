@@ -131,23 +131,22 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         let modelRegistry = ModelRegistry(authStorage, agentDir, clientIdentityProvider: {
             clientIdentityPolicy.identity()
         })
-        await modelRegistry.resolveUnknownStoredProviderAuth()
         let eventBus = createEventBus()
         time("discoverModels")
 
         if let listModelsOption = parsed.listModels {
             reportStartupDiagnostics(startupSettingsDiagnostics)
             _ = await modelRegistry.refresh(ModelsRefreshOptions(allowNetwork: false))
-            await modelRegistry.resolveUnknownStoredProviderAuth()
             switch listModelsOption {
             case .all:
-                await listModelsForCLI(modelRegistry, nil)
+                await listModels(modelRegistry)
             case .search(let pattern):
-                await listModelsForCLI(modelRegistry, pattern)
+                await listModels(modelRegistry, pattern)
             }
             return
         }
 
+        await modelRegistry.resolveUnknownStoredProviderAuth()
         if let exportPath = parsed.export {
             do {
                 let outputPath = parsed.messages.first
@@ -553,7 +552,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                     startupDiagnostics: startupDiagnostics,
                     initialThemeSetting: cli.useTheme,
                     shutdownSession: {
-                        await sessionLifecycle.shutdownAndDispose()
+                        await sessionLifecycle.shutdownAndDispose(trace: { _ in })
                     },
                     programResumeToken: startupResumeContext.token,
                     programResumeFlags: startupResumeContext.flags,
