@@ -186,15 +186,15 @@ public final class KeybindingsManager {
     }
 
     public func getEffectiveConfig() -> KeybindingsConfig {
-        var result: KeybindingsConfig = [:]
-        for (action, keys) in DEFAULT_EDITOR_KEYBINDINGS {
-            result[action.rawValue] = keys
+        var result = config
+        for (action, defaults) in DEFAULT_EDITOR_KEYBINDINGS {
+            // activate() applies legacy editor bindings after namespaced bindings.
+            let override = config[action.rawValue] ?? config[action.keybinding]
+            result[action.keybinding] = override ?? TUI_KEYBINDINGS[action.keybinding]?.defaultKeys
+            result[action.rawValue] = override ?? defaults
         }
-        for (action, keys) in DEFAULT_APP_KEYBINDINGS {
-            result[action.rawValue] = keys
-        }
-        for (action, keys) in config {
-            result[action] = keys
+        for (action, defaults) in DEFAULT_APP_KEYBINDINGS {
+            result[action.rawValue] = config[action.rawValue] ?? defaults
         }
         return result
     }

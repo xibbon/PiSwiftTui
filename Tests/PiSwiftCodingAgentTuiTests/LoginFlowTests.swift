@@ -70,6 +70,28 @@ func loginTestRegistry() -> ModelRegistry {
         #expect(mode.editorContainer?.children.first === editor)
     }
 
+    @Test func partialLoginReferenceContinuesProviderSearch() async {
+        // The mounted host initializes process-wide keybindings.
+        await #expect(processExitsWith: .success) {
+            try await Self().checkPartialLoginReference()
+        }
+    }
+
+    private func checkPartialLoginReference() async throws {
+        let (session, mode, _) = makeMode()
+        defer { session.dispose() }
+        await mode.handleEditorSubmit("/login gr")
+        let selector = try #require(mode.editorContainer?.children.first as? OAuthSelectorComponent)
+        press(mode, "o")
+        press(mode, "q")
+        try #require(selector.getSearchInput().getValue() == "groq")
+        press(mode, "\r")
+        try #require(await waitFor(mode, text: "Enter Groq API key"))
+        press(mode, "\u{001B}")
+        try #require(await waitFor(mode, text: "Select provider to configure:"))
+        press(mode, "\u{001B}")
+    }
+
     @Test func providerSelectorCancelReturnsToAuthTypeMenu() async {
         let (session, mode, editor) = makeMode()
         defer { session.dispose() }

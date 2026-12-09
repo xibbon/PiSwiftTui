@@ -40,6 +40,56 @@ import Testing
             .replacingOccurrences(of: "✓ ", with: "").split(separator: " ").first.map(String.init)
     }
 
+    @Test("continues the search term from /model <term> when typing")
+    func continuesModelSearchTerm() async {
+        let registry = loginTestRegistry()
+        register(["alpha-1", "alpha-2", "beta-1"], in: registry)
+        var selectedID: String?
+        let selector = ModelSelectorComponent(tui: TUI(terminal: ToolTestTerminal()), currentModel: nil,
+            modelRegistry: registry, scopedModels: [], onSelect: { selectedID = $0.id }, onCancel: {},
+            initialSearchInput: "alpha")
+        defer { selector.closeSelector() }
+        await selector.loadModelsFromSnapshot()
+        selector.handleInput("-")
+        selector.handleInput("2")
+        #expect(selector.getSearchInput().getValue() == "alpha-2")
+        selector.handleInput("\r")
+        #expect(selectedID == "alpha-2")
+    }
+
+    @Test func modelCommandSelectsExactMatchAndPrefillsPartialMatch() async {
+        // The mounted host initializes process-wide keybindings.
+        await #expect(processExitsWith: .success) {
+            try await Self().checkModelCommand()
+        }
+    }
+
+    private func checkModelCommand() async throws {
+        let session = t3aSession()
+        defer { session.dispose() }
+        let models = ["alpha", "sonata", "sonnet"].map { ScopedModel(model: t3aModel($0)) }
+        session.setScopedModels(models)
+        let editor = CustomEditor(theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: TUI(terminal: ToolTestTerminal()), editor: editor)
+
+        await mode.handleEditorSubmit("/model alpha")
+        try #require(session.agent.state.model.id == "alpha")
+        try #require(mode.editorContainer?.children.first === editor)
+
+        await mode.handleEditorSubmit("/model son")
+        let selector = try #require(mode.editorContainer?.children.first as? ModelSelectorComponent)
+        for letter in "net" { selector.handleInput(String(letter)) }
+        try #require(selector.getSearchInput().getValue() == "sonnet")
+        try #require(selectedID(selector) == "sonnet")
+        selector.handleInput("\r")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while mode.editorContainer?.children.first !== editor && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(session.agent.state.model.id == "sonnet")
+        try #require(mode.editorContainer?.children.first === editor)
+    }
+
     // model-selector.test.ts:220, v1.5.2.
     @Test func followsSelectedModelWhenNewRowsShiftItsPosition() async throws {
         let (registry, selector) = try await open()

@@ -1,4 +1,5 @@
 import Foundation
+import MiniTui
 import Testing
 import PiSwiftAI
 import PiSwiftAgent
@@ -87,6 +88,88 @@ private func buildTree(entries: [SessionEntry]) -> [SessionTreeNode] {
 
 private func initThemeForTests() {
     initTheme("dark")
+}
+
+@MainActor @Suite(.serialized)
+struct TreeSearchTests {
+    private func selector() -> TreeSelectorComponent {
+        let tree = buildTree(entries: [
+            .message(makeUserEntry(id: "u1", parentId: nil, content: "alpha")),
+            .message(makeUserEntry(id: "u2", parentId: "u1", content: "Edge:Case")),
+        ])
+        return TreeSelectorComponent(tree: tree, currentLeafId: "u2", terminalHeight: 24,
+                                     onSelect: { _ in }, onCancel: {})
+    }
+
+    @Test("search accepts Kitty CSI-u and xterm modifyOtherKeys printable keys")
+    func encodedSearch() {
+        let tree = selector()
+        for key in ["\u{1b}[27;2;69~", "\u{1b}[100u", "\u{1b}[103u", "\u{1b}[101u",
+                    "\u{1b}[27;2;58~", "\u{1b}[99:67;2u"] {
+            tree.handleInput(key)
+        }
+        #expect(tree.render(width: 80).map(stripTerminalSequences).contains("  Search: Edge:C"))
+        tree.handleInput("\u{1b}[27;2;127~")
+        tree.handleInput("\u{1b}[127;2u")
+        let lines = tree.render(width: 80).map(stripTerminalSequences)
+        #expect(tree.getSelectedEntryId() == "u2")
+        #expect(lines.contains("  Search: Edge"))
+        #expect(lines.contains { $0.contains("Edge:Case") })
+        #expect(!lines.contains { $0.contains("alpha") })
+    }
+
+    @Test func rawSearchRejectsControlCharactersAndForwardDelete() {
+        let tree = selector()
+        let query = "A~\u{a0}猫"
+        tree.handleInput(query)
+        for key in ["", "a\u{1f}b", "a\u{7f}b", "a\u{80}b", "a\u{9f}b",
+                    "\u{1b}[27;5;69~", "\u{1b}[3~", "\u{1b}[3;2~"] {
+            tree.handleInput(key)
+        }
+        #expect(tree.render(width: 80).map(stripTerminalSequences).contains("  Search: \(query)"))
+    }
+
+    @Test func backwardDeleteUsesConfiguredKey() {
+        let previous = getKeybindings()
+        setKeybindings(TUIKeybindingsManager(userBindings: [TUIKeybinding.editorDeleteCharBackward: ["x"]]))
+        defer { setKeybindings(previous) }
+
+        let tree = selector()
+        tree.handleInput("EdgeX")
+        tree.handleInput("\u{7f}")
+        tree.handleInput("\u{1b}[27;2;127~")
+        tree.handleInput("\u{1b}[127;2u")
+        #expect(tree.getSelectedEntryId() == nil)
+        #expect(tree.render(width: 80).map(stripTerminalSequences).contains("  Search: EdgeX"))
+        tree.handleInput("\u{1b}[120u")
+        #expect(tree.getSelectedEntryId() == "u2")
+        #expect(tree.render(width: 80).map(stripTerminalSequences).contains("  Search: Edge"))
+    }
+
+    @Test func focusedRedrawPreservesKillChain() async {
+        // The kill ring is shared by every Input in the process.
+        await #expect(processExitsWith: .success) {
+            try await TreeSearchTests().checkRedrawBetweenKills()
+        }
+    }
+
+    private func checkRedrawBetweenKills() throws {
+        let tree = selector()
+        tree.focused = true
+        tree.handleInput("e")
+        let first = tree.render(width: 80)
+        try #require(first.map(stripTerminalSequences).contains { $0.hasPrefix("  Search: e\0") })
+
+        let editor = Input()
+        editor.setValue("first second")
+        editor.handleInput("\u{17}") // Ctrl+W
+        try #require(tree.render(width: 80) == first)
+        editor.handleInput("\u{17}")
+        editor.handleInput("\u{19}") // Ctrl+Y
+        try #require(editor.getValue() == "first second")
+        tree.handleInput("d")
+        try #require(tree.render(width: 80).map(stripTerminalSequences).contains { $0.hasPrefix("  Search: ed\0") })
+    }
 }
 
 @MainActor @Test func treeSelectorInitialSelectionSkipsModelChange() {

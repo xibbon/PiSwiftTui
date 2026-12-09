@@ -64,7 +64,3 @@ import PiSwiftCodingAgent
 @inline(__always) func isCtrlD(_ data: String) -> Bool {
     matchesKey(data, Key.ctrl("d"))
 }
-
-@inline(__always) func isBackspace(_ data: String) -> Bool {
-    matchesKey(data, Key.backspace)
-}

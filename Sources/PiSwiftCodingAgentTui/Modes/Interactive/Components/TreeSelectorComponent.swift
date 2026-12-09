@@ -87,7 +87,8 @@ private final class TreeList: Component {
     }
 
     func handleInput(_ keyData: String) {
-        if let index = getSelectPageIndex(keybindings: getKeybindings(), data: keyData, selectedIndex: selectedIndex, itemCount: filteredNodes.count, pageSize: pageSize) {
+        let keybindings = getKeybindings()
+        if let index = getSelectPageIndex(keybindings: keybindings, data: keyData, selectedIndex: selectedIndex, itemCount: filteredNodes.count, pageSize: pageSize) {
             guard !filteredNodes.isEmpty else { return }
             selectedIndex = index
             return
@@ -125,24 +126,26 @@ private final class TreeList: Component {
             onCancel?()
             return
         }
-        if keyData == "l" {
-            if let selected = filteredNodes[safe: selectedIndex] {
-                onLabelEdit?(selected.node.entry.id, labels[selected.node.entry.id] ?? nil)
-            }
-            return
-        }
-        if isBackspace(keyData) {
+        if keybindings.matches(keyData, TUIKeybinding.editorDeleteCharBackward) {
             if !searchQuery.isEmpty {
                 searchQuery.removeLast()
                 applyFilter()
             }
             return
         }
-
-        if keyData.unicodeScalars.allSatisfy({ $0.value >= 32 }) {
-            searchQuery.append(keyData)
-            applyFilter()
+        if keyData == "l" {
+            if let selected = filteredNodes[safe: selectedIndex] {
+                onLabelEdit?(selected.node.entry.id, labels[selected.node.entry.id] ?? nil)
+            }
+            return
         }
+
+        let text = decodePrintableKey(keyData) ?? keyData
+        guard !text.isEmpty, text.unicodeScalars.allSatisfy({
+            $0.value >= 32 && !(127...159).contains($0.value)
+        }) else { return }
+        searchQuery.append(text)
+        applyFilter()
     }
 
     private func applyFilter(preserveSelectionSnapshot: Bool = true) {
@@ -315,8 +318,10 @@ private final class SearchLine: Component, Focusable, SystemCursorAware {
         guard focused || usesSystemCursor else {
             return [truncateToWidth(prefix + theme.fg(.accent, list.getSearchQuery()), maxWidth: width, ellipsis: "")]
         }
-        input.setValue("")
-        input.handleInput(list.getSearchQuery())
+        let query = list.getSearchQuery()
+        if !input.getValue().utf8.elementsEqual(query.utf8) {
+            input.setValue(query)
+        }
         return input.render(width: max(1, width - 10)).map { prefix + $0 }
     }
 }

@@ -106,6 +106,35 @@ import Testing
         #expect(try await prompt.value == "second-secret-demo")
     }
 
+    // v1.8.0 login-dialog.ts:212,245. Both steps clear the same input.
+    @Test func undoRestoresInputClearedByEachLoginStep() async throws {
+        let dialog = LoginDialogComponent(tui: TUI(terminal: ToolTestTerminal()),
+            providerId: "test", onComplete: { _, _ in })
+        let first = Task { try await dialog.showPrompt("First prompt") }
+        await waitForPrompt("First prompt", dialog: dialog)
+        dialog.handleInput("first")
+        dialog.handleInput("\n")
+        #expect(try await first.value == "first")
+
+        let manual = Task { try await dialog.showManualInput("Manual code") }
+        await waitForPrompt("Manual code", dialog: dialog)
+        #expect(lines(dialog).contains(">"))
+        dialog.handleInput("\u{1f}") // Ctrl+-
+        dialog.handleInput("-code")
+        dialog.handleInput("\n")
+        #expect(try await manual.value == "first-code")
+
+        let secret = Task { try await dialog.showPrompt("Secret prompt", secret: true) }
+        await waitForPrompt("Secret prompt", dialog: dialog)
+        #expect(lines(dialog).contains(">"))
+        dialog.handleInput("\u{1f}")
+        dialog.handleInput("-secret")
+        dialog.handleInput("\n")
+        #expect(try await secret.value == "first-code-secret")
+        #expect(lines(dialog).contains("> ••••••••"))
+        #expect(!lines(dialog).contains("> first-code-secret"))
+    }
+
     @Test func secretSubmissionHasBoundedMask() async throws {
         for value in ["", "abc", "long-secret-value"] {
             let dialog = dialog()

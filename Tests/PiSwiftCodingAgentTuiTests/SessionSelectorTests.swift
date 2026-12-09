@@ -397,6 +397,31 @@ func resumeNavigationClearsPendingPath() {
 @MainActor
 @Suite(.serialized)
 struct CT1bSessionKeybindingTests {
+    @Test("enters rename mode on Ctrl+R and submits with Enter")
+    func renameAppendsToCurrentSessionName() async throws {
+        let session = makeSession(id: "a", name: "Old")
+        var renamed: [(path: String, name: String)] = []
+        let selector = SessionSelectorComponent(currentSessionsLoader: { _ in [session] }, allSessionsLoader: { _ in [] },
+            onSelect: { _ in }, onCancel: {}, onExit: {}, requestRender: {}, renameSession: { path, name in
+                renamed.append((path, name))
+                return nil
+            })
+        defer { selector.closeSelector() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !toolTestText(selector).contains("Old") && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        selector.handleInput("\u{12}")
+        let screen = toolTestText(selector)
+        try #require(screen.contains("Rename Session"))
+        #expect(!screen.contains("Resume Session"))
+        selector.handleInput("X")
+        selector.handleInput("\r")
+        #expect(renamed.count == 1)
+        #expect(renamed.first?.path == session.path)
+        #expect(renamed.first?.name == "OldX")
+    }
+
     // Upstream v1.7.0 session-selector-rename.test.ts:112.
     @Test("names the key that submits the rename")
     func sessionRenameShowsConfiguredSubmit() async throws {

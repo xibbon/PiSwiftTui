@@ -115,6 +115,48 @@ struct CT1bEditorKeybindingTests {
         selector.handleInput("\u{0011}")
         #expect(closed)
     }
+
+    // The tag's expanded startup help (interactive-mode.ts:1188–1211) and /hotkeys table (:7204–7215)
+    // list no character deletion, so only the configuration and the behavior are checked.
+    @Test func shiftedDeleteBindingsInConfig() async {
+        // Host activation replaces process-wide app, selector, and editor bindings.
+        await #expect(processExitsWith: .success) {
+            try await Self.checkDeleteBindings()
+        }
+    }
+
+    private static func checkDeleteBindings() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("keybindings.json")
+        let overridePrefixes: [String?] = [nil, "tui.editor.", ""]
+        for prefix in overridePrefixes {
+            if let prefix {
+                let config = [prefix + "deleteCharBackward": ["backspace"], prefix + "deleteCharForward": ["delete"]]
+                try JSONEncoder().encode(config).write(to: url)
+            }
+            let manager = KeybindingsManager.create(agentDir: directory.path)
+            let defaults = prefix == nil
+            let config = manager.getEffectiveConfig()
+            for (action, keys) in [
+                (EditorAction.deleteCharBackward, defaults ? ["backspace", "shift+backspace"] : ["backspace"]),
+                (.deleteCharForward, defaults ? ["delete", "shift+delete", "ctrl+d"] : ["delete"]),
+            ] {
+                try #require(config[action.rawValue] == keys)
+                try #require(config[action.keybinding] == keys)
+                try #require(getKeybindings().getKeys(action.keybinding) == keys)
+            }
+            var submitted: String?
+            let dialog = HookInputComponent(title: "Name", placeholder: nil, initialValue: "abc",
+                onSubmit: { submitted = $0 }, onCancel: {})
+            dialog.handleInput("\u{1b}[127;2u") // Shift+Backspace
+            dialog.handleInput("\u{1}") // Ctrl+A
+            dialog.handleInput("\u{1b}[3;2~") // Shift+Delete
+            dialog.handleInput("\r")
+            try #require(submitted == (defaults ? "b" : "abc"))
+        }
+    }
 }
 
 @MainActor

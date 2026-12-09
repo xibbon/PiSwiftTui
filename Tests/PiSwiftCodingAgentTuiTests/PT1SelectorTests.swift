@@ -30,6 +30,30 @@ private final class PT1SelectorTerminal: Terminal {
 }
 
 @Suite @MainActor struct PT1SelectorTests {
+    // v1.8.0 scoped-models-selector.ts:390. Ctrl+C clears the filter.
+    // input.test.ts:52, "is one undo step, and typing after it starts a new one".
+    @Test func undoRestoresClearedScopedModelSearch() {
+        let config = ModelsConfig(allModels: [t3aModel("alpha"), t3aModel("beta")],
+            enabledModelIds: [], hasEnabledModelsFilter: false)
+        let selector = ScopedModelsSelectorComponent(config: config,
+            callbacks: ModelsCallbacks(onChange: { _ in }, onPersist: { _ in },
+                onCancel: { Issue.record("Selector closed while clearing a filter") }))
+        defer { selector.closeSelector() }
+
+        selector.handleInput("alpha")
+        selector.handleInput("\u{3}") // Ctrl+C
+        #expect(selector.getSearchInput().getValue().isEmpty)
+        #expect(stripTerminalSequences(selector.render(width: 100).joined()).contains("beta"))
+        selector.handleInput("x")
+        selector.handleInput("\u{1f}") // Ctrl+-
+        #expect(selector.getSearchInput().getValue().isEmpty)
+        selector.handleInput("\u{1f}")
+        #expect(selector.getSearchInput().getValue() == "alpha")
+        let rows = stripTerminalSequences(selector.render(width: 100).joined())
+        #expect(rows.contains("alpha [test]"))
+        #expect(!rows.contains("beta"))
+    }
+
     @Test("relevance sort orders by score and tie-breaks by modified desc")
     func relevanceOrder() {
         let sessions = [pt1Session("old", name: "build", modified: 1), pt1Session("new", name: "build", modified: 2)]
