@@ -30,6 +30,14 @@ func pt3PickerExitFixture() async throws {
 struct PT3PickerExitTests {
     @Test(arguments: [false, true])
     func startupResumeListsBothScopesAndCancels(explicitDefault: Bool) async throws {
+        try await runStartupResume(explicitDefault: explicitDefault, damageSelection: false)
+    }
+
+    @Test func startupResumeReportsFileDamagedAfterListing() async throws {
+        try await runStartupResume(explicitDefault: false, damageSelection: true)
+    }
+
+    private func runStartupResume(explicitDefault: Bool, damageSelection: Bool) async throws {
         let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build")
         let root = build.appendingPathComponent("ct3-startup-\(UUID())")
@@ -44,10 +52,13 @@ struct PT3PickerExitTests {
         func directory(for project: URL) -> String {
             explicitDefault ? getDefaultSessionDir(cwd: project.resolvingSymlinksInPath().path, agentDir: agent.path) : flat
         }
-        for (project, text) in [(current, "Local conversation"), (other, "Remote conversation")] {
+        func save(_ text: String, in project: URL) throws -> URL {
             let manager = SessionManager.create(project.resolvingSymlinksInPath().path, directory(for: project))
-            manager.appendMessage(.user(UserMessage(content: .text(text))))
+            try manager.appendMessageChecked(.user(UserMessage(content: .text(text))))
+            return URL(fileURLWithPath: try #require(manager.getSessionFile()))
         }
+        let currentFile = try save("Local conversation", in: current)
+        _ = try save("Remote conversation", in: other)
 
         var master: Int32 = -1
         var slave: Int32 = -1
@@ -87,18 +98,28 @@ struct PT3PickerExitTests {
         }
         let currentScreen = try await waitForOutput("Local conversation")
         #expect(!currentScreen.contains("Remote conversation"))
-        var tab: UInt8 = 9
-        try #require(write(master, &tab, 1) == 1)
-        _ = try await waitForOutput("Remote conversation")
-        var escape: UInt8 = 27
-        try #require(write(master, &escape, 1) == 1)
-        _ = try await waitForOutput("No session selected")
+        if damageSelection {
+            let original = Data("damaged after the picker opened".utf8)
+            try original.write(to: currentFile)
+            var enter: UInt8 = 13
+            try #require(write(master, &enter, 1) == 1)
+            _ = try await waitForOutput("Session file is not a valid pi session: \(currentFile.path). Repair or delete the file.")
+            #expect(try Data(contentsOf: currentFile) == original)
+        } else {
+            var tab: UInt8 = 9
+            try #require(write(master, &tab, 1) == 1)
+            _ = try await waitForOutput("Remote conversation")
+            var escape: UInt8 = 27
+            try #require(write(master, &escape, 1) == 1)
+            _ = try await waitForOutput("No session selected")
+        }
         let deadline = ContinuousClock.now + .seconds(15)
         while process.isRunning && ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(!process.isRunning)
-        #expect(process.terminationReason == .exit && process.terminationStatus == 0)
+        #expect(process.terminationReason == .exit)
+        #expect(process.terminationStatus == (damageSelection ? 1 : 0))
     }
 
     @Test("startup picker restores terminal before returning", .timeLimit(.minutes(1)), arguments: ["config", "resume"])

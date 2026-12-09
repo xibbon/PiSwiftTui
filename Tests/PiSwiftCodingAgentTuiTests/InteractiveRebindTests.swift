@@ -279,6 +279,45 @@ struct InteractiveRebindTests {
         #expect(mode.chatContainer.render(width: 80).joined().contains("replacement UI ready"))
     }
 
+    @Test func resumeReportsFileDamagedAfterListingAndKeepsCurrentSession() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-tui-resume-\(UUID())")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let target = SessionManager.create(directory.path, directory.path)
+        try target.appendMessageChecked(.user(UserMessage(content: .text("Listed session"))))
+        let file = URL(fileURLWithPath: try #require(target.getSessionFile()))
+        let current = t3aSession(manager: SessionManager.create(directory.path, directory.path))
+        let runtime = AgentSessionRuntime(agentDir: directory.path, factory: { args in
+            Issue.record("The damaged session reached the session factory")
+            return t3aSession(manager: args.sessionManager)
+        }, initialSession: current)
+        defer { runtime.dispose() }
+        let tui = TUI(terminal: RebindTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: current, tui: tui, editor: editor, runtime: runtime)
+        tui.start()
+        defer { tui.stop() }
+
+        await mode.handleEditorSubmit("/resume")
+        let picker = try #require(tui.getFocusedComponent() as? SessionSelectorComponent)
+        for _ in 0..<200 where !picker.render(width: 100).joined().contains("Listed session") {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try #require(picker.render(width: 100).joined().contains("Listed session"))
+        let original = Data("damaged after the picker opened".utf8)
+        try original.write(to: file)
+        picker.handleInput("\r")
+
+        let diagnostic = "Session file is not a valid pi session: \(file.path). Repair or delete the file."
+        for _ in 0..<200 where !mode.chatContainer.render(width: 400).joined().contains(diagnostic) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(mode.chatContainer.render(width: 400).joined().contains(diagnostic))
+        #expect(runtime.session === current)
+        #expect(tui.getFocusedComponent() === editor)
+        #expect(try Data(contentsOf: file) == original)
+    }
+
     @Test func missingCwdCancellationKeepsCurrentSession() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-tui-missing-cwd-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

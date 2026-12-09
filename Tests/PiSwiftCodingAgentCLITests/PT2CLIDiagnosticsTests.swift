@@ -9,6 +9,39 @@ struct PT2CLIDiagnosticsTests {
     private static let fallback = "Warning: Could not restore model gone/missing-model. Using fake/fake-model"
     private static let noMatch = #"Warning: No models match pattern "github-copilot/missing-model""#
 
+    @Test func explicitSessionReportsDamagedFile() throws {
+        let fixture = try PT2CLIDiagnosticsFixture()
+        defer { fixture.remove() }
+        let file = fixture.projectDir.resolvingSymlinksInPath().appendingPathComponent("damaged session.jsonl")
+        let original = Data(#"{"type":"message","id":"orphan"}"#.utf8)
+        try original.write(to: file)
+
+        let result = try fixture.run(arguments: ["--print", "--session", file.path])
+
+        #expect(result.status == 1)
+        #expect(result.stdout.isEmpty)
+        #expect(result.stderr.contains("Session file is not a valid pi session: \(file.path). Repair or delete the file."))
+        #expect(try Data(contentsOf: file) == original)
+    }
+
+    @Test func continueReportsDamagedFileAndResumesPreviousSession() throws {
+        let fixture = try PT2CLIDiagnosticsFixture()
+        defer { fixture.remove() }
+        let saved = try fixture.makeSessionWithMissingModel()
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: saved)
+        let directory = URL(fileURLWithPath: saved).deletingLastPathComponent()
+        let file = directory.appendingPathComponent("damaged.jsonl")
+        let original = Data("incomplete session header".utf8)
+        try original.write(to: file)
+
+        let result = try fixture.run(arguments: ["--print", "--continue", "--session-dir", directory.path])
+
+        #expect(result.status == 0)
+        #expect(result.stdout == "hi\n")
+        #expect(result.stderr.contains("Warning: Session file is not a valid pi session: \(file.path). Repair or delete the file."))
+        #expect(try Data(contentsOf: file) == original)
+    }
+
     // pi-mono v1.6.0 test/model-scope-session-replacement.test.ts
     @Test("reports unmatched enabledModels patterns once at startup, not again on new_session")
     func reportsUnmatchedEnabledModelsOnceAtStartup() throws {
@@ -104,7 +137,7 @@ struct PT2CLIDiagnosticsFixture {
     }
 
     func makeSessionWithMissingModel() throws -> String {
-        let manager = SessionManager.create(projectDir.path, root.appendingPathComponent("sessions").path)
+        let manager = SessionManager.create(projectDir.resolvingSymlinksInPath().path, root.appendingPathComponent("sessions").path)
         try manager.appendMessageChecked(.user(UserMessage(content: .text("hello"))))
         try manager.appendMessageChecked(.assistant(AssistantMessage(
             content: [.text(TextContent(text: "hi"))],

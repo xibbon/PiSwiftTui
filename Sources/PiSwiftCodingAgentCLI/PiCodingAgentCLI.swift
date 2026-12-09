@@ -1019,7 +1019,9 @@ func createSessionManager(_ parsed: Args, cwd: String, resumeSession: String?) t
         return try SessionManager.openValidated(resolveSessionPathArgument(session, cwd: cwd), parsed.sessionDir)
     }
     if parsed.continue == true {
-        return SessionManager.continueRecent(cwd, parsed.sessionDir)
+        return try SessionManager.continueRecentChecked(cwd, parsed.sessionDir) { error in
+            fputs("Warning: \(error.localizedDescription)\n", stderr)
+        }
     }
     return try SessionManager.create(cwd, parsed.sessionDir, sessionId: parsed.sessionId)
 }
