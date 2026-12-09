@@ -19,7 +19,7 @@ private struct PT3SessionsFixture {
     }
 
     func save(_ id: String, cwd: URL) throws -> String {
-        let manager = SessionManager.create(cwd.path, sessionDir.path, sessionId: id)
+        let manager = try SessionManager.create(cwd.path, sessionDir.path, sessionId: id)
         manager.appendMessage(.user(UserMessage(content: .text("saved \(id)"))))
         return try #require(manager.getSessionFile())
     }
@@ -45,7 +45,7 @@ struct PT3SessionResolutionTests {
         let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
         let cwdDefault = SessionManager.create(fixture.current.path).getSessionDir()
         let otherDir = getDefaultSessionDir(cwd: fixture.other.path, agentDir: fixture.agentDir.path)
-        let other = SessionManager.create(fixture.other.path, otherDir, sessionId: "ct3-profile-session")
+        let other = try SessionManager.create(fixture.other.path, otherDir, sessionId: "ct3-profile-session")
         other.appendMessage(.user(UserMessage(content: .text("saved"))))
         let path = try #require(other.getSessionFile())
         let result = await resolveSessionArgument("ct3-profile", cwd: fixture.current.path,
@@ -104,7 +104,7 @@ struct PT3SessionResolutionTests {
         let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
         let safePath = "--" + fixture.other.path.replacingOccurrences(of: "/", with: "-") + "--"
         let directory = fixture.agentDir.appendingPathComponent("sessions").appendingPathComponent(safePath)
-        let manager = SessionManager.create(fixture.other.path, directory.path, sessionId: "remote-prefix-456")
+        let manager = try SessionManager.create(fixture.other.path, directory.path, sessionId: "remote-prefix-456")
         manager.appendMessage(.user(UserMessage(content: .text("saved"))))
         let path = try #require(manager.getSessionFile())
         let resolved = await resolveSessionArgument("remote-prefix", cwd: fixture.current.path,

@@ -11,7 +11,7 @@ private func withCT2Session(directoryName: String? = "sessions", _ body: (Sessio
     let cwd = root.appendingPathComponent("project")
     try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
     let directory = directoryName.map { root.appendingPathComponent($0).path }
-    let manager = SessionManager.create(cwd.path, directory, sessionId: "test-session")
+    let manager = try SessionManager.create(cwd.path, directory, sessionId: "test-session")
     defer { try? FileManager.default.removeItem(atPath: manager.getSessionDir()) }
     manager.appendMessage(.user(UserMessage(content: .text("saved"))))
     try body(manager, root)

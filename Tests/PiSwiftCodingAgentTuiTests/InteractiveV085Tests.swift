@@ -321,7 +321,7 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("project")
         try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
-        let manager = SessionManager.create(cwd.path, sessionId: "persisted")
+        let manager = try SessionManager.create(cwd.path, sessionId: "persisted")
         defer { try? FileManager.default.removeItem(atPath: manager.getSessionDir()) }
         manager.appendMessage(.user(UserMessage(content: .text("saved"))))
         let session = portSession(sessionManager: manager); defer { session.dispose() }

@@ -12,7 +12,7 @@ struct PT3ResumeHintTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("project")
         try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
-        let normal = SessionManager.create(cwd.path, sessionId: "normal")
+        let normal = try SessionManager.create(cwd.path, sessionId: "normal")
         defer { try? FileManager.default.removeItem(atPath: normal.getSessionDir()) }
         normal.appendMessage(.user(UserMessage(content: .text("saved"))))
         #expect(formatResumeCommand(normal, stdoutIsTTY: true) == "pi --session normal")
@@ -20,7 +20,7 @@ struct PT3ResumeHintTests {
             == "\u{001B}[2mTo resume this session:\u{001B}[22m\npi --session normal\n")
 
         let customDir = root.appendingPathComponent("custom session's dir")
-        let custom = SessionManager.create(cwd.path, customDir.path, sessionId: "custom")
+        let custom = try SessionManager.create(cwd.path, customDir.path, sessionId: "custom")
         custom.appendMessage(.user(UserMessage(content: .text("saved"))))
         let quoted = quoteIfNeeded(customDir.path)
         #expect(formatResumeCommand(custom, stdoutIsTTY: true)

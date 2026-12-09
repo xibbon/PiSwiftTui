@@ -1021,10 +1021,7 @@ func createSessionManager(_ parsed: Args, cwd: String, resumeSession: String?) t
     if parsed.continue == true {
         return SessionManager.continueRecent(cwd, parsed.sessionDir)
     }
-    if let sessionDir = parsed.sessionDir {
-        return SessionManager.create(cwd, sessionDir, sessionId: parsed.sessionId)
-    }
-    return SessionManager.create(cwd, nil, sessionId: parsed.sessionId)
+    return try SessionManager.create(cwd, parsed.sessionDir, sessionId: parsed.sessionId)
 }
 
 func modelScopeWarningLines(_ diagnostics: [ModelScopeDiagnostic]) -> [String] {

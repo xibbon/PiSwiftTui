@@ -15,7 +15,7 @@ func sessionPickerPublishesAndCancelsFlatDirectoryScans(allProjects: Bool) async
     let directory = root.appendingPathComponent("sessions").path
     let ids = (0..<12).map { "session-\($0)" }
     for (index, id) in ids.enumerated() {
-        let manager = SessionManager.create(index == 0 ? cwd : other, directory, sessionId: id)
+        let manager = try SessionManager.create(index == 0 ? cwd : other, directory, sessionId: id)
         manager.appendMessage(.user(UserMessage(content: .text(id))))
     }
 

@@ -96,7 +96,7 @@ struct PT3ShutdownTests {
         await lifecycle.shutdownAndDispose()
         await prompt.value
         let file = try #require(manager.getSessionFile())
-        let messages = SessionManager.open(file).getEntries().compactMap { entry -> AgentMessage? in
+        let messages = try SessionManager.open(file).getEntries().compactMap { entry -> AgentMessage? in
             if case .message(let value) = entry, value.message.role != "system" { return value.message }
             return nil
         }
