@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 import PiSwiftAI
-import PiSwiftCodingAgent
+@testable import PiSwiftCodingAgent
 import Testing
 @testable import PiSwiftCodingAgentCLI
 
@@ -113,8 +113,8 @@ struct PT3SessionResolutionTests {
 
     @Test func globalPrefixFindsOtherProjectInDefaultAgentDirectory() async throws {
         let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
-        let safePath = "--" + fixture.other.path.replacingOccurrences(of: "/", with: "-") + "--"
-        let directory = fixture.agentDir.appendingPathComponent("sessions").appendingPathComponent(safePath)
+        let directory = fixture.agentDir.appendingPathComponent("sessions")
+            .appendingPathComponent(legacySessionFolderName(forCwd: fixture.other.path))
         let manager = try SessionManager.create(fixture.other.path, directory.path, sessionId: "remote-prefix-456")
         manager.appendMessage(.user(UserMessage(content: .text("saved"))))
         let path = try #require(manager.getSessionFile())
@@ -127,6 +127,25 @@ struct PT3SessionResolutionTests {
         #expect(URL(fileURLWithPath: resolvedPath).resolvingSymlinksInPath().path
             == URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
         #expect(sourceCwd == fixture.other.path)
+    }
+
+    @Test func cliOpensLegacySessionByIdAndWritesToTheSameFile() throws {
+        let fixture = PT3SessionsFixture()
+        try fixture.prepare()
+        defer { fixture.remove() }
+        let cwd = fixture.current.resolvingSymlinksInPath().path
+        let directory = fixture.agentDir.appendingPathComponent("sessions")
+            .appendingPathComponent(legacySessionFolderName(forCwd: cwd))
+        let session = try SessionManager.create(cwd, directory.path, sessionId: "legacy-local")
+        try session.appendMessageChecked(.user(UserMessage(content: .text("Saved before migration"))))
+        let path = try #require(session.getSessionFile())
+        let result = try runTestCLI(["--session", "legacy-local", "--name", "Resumed",
+            "--mode", "rpc", "--offline", "--no-extensions", "--no-approve",
+            "--provider", "openai", "--model", "gpt-4o-mini", "--api-key", "test-key"],
+            agentDirectory: fixture.agentDir, workingDirectory: fixture.current,
+            environmentOverrides: [ENV_CODING_AGENT_SESSION_DIR: ""])
+        #expect(result.status == 0, "\(result.stderr)")
+        #expect(try SessionManager.openValidated(path).getSessionName() == "Resumed")
     }
 
     @Test func globalIdNoAbortsWithoutFork() async throws {

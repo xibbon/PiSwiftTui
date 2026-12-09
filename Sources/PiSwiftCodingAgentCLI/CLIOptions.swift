@@ -60,6 +60,9 @@ struct CLIOptions: ParsableArguments {
     @Option(name: .customLong("session-dir"), help: "Directory for session storage and lookup (overrides PI_CODING_AGENT_SESSION_DIR and the sessionDir setting)")
     var sessionDir: String?
 
+    @Flag(name: .customLong("migrate-session-dirs"), help: "Move legacy session files in the active agent directory and exit")
+    var migrateSessionDirs = false
+
     @Option(name: .customLong("agent-dir"), help: "Config directory for settings, auth, and resources (overrides PI_CODING_AGENT_DIR)")
     var agentDir: String?
 

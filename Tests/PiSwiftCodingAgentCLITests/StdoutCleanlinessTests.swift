@@ -537,6 +537,7 @@ private func waitForPidExit(_ pid: pid_t, timeout: TimeInterval) -> Bool {
     #expect(result.stdout.contains("Usage:"))
     #expect(result.stdout.contains("[--]"))
     #expect(result.stdout.contains("--use-theme"))
+    #expect(result.stdout.contains("--migrate-session-dirs"))
     #expect(!result.stderr.contains("Usage:"))
     #expect(!result.stderr.contains("changed 1 package in 471ms"))
     #expect(!result.stderr.contains("found 0 vulnerabilities"))

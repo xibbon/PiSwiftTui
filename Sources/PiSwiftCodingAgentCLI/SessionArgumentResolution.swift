@@ -50,8 +50,8 @@ func resolveSessionArgument(
 
     let explicit = sessionDir.flatMap { $0.isEmpty ? nil : sessionDirectoryURL($0).path }
     let localDir = explicit ?? getDefaultSessionDir(cwd: cwd, agentDir: agentDir)
-    if let exact = SessionManager.findById(cwd, argument, localDir) { return .local(exact) }
-    let local = await SessionManager.list(cwd, localDir)
+    if let exact = SessionManager.findById(cwd, argument, localDir, agentDir: agentDir) { return .local(exact) }
+    let local = await SessionManager.list(cwd, localDir, agentDir: agentDir)
     if let prefix = local.first(where: { $0.id.hasPrefix(argument) }) { return .local(prefix.path) }
 
     let all: [SessionInfo]

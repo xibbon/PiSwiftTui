@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 import PiSwiftAI
-import PiSwiftCodingAgent
+@testable import PiSwiftCodingAgent
 import Testing
 @testable import PiSwiftCodingAgentCLI
 
@@ -58,6 +58,14 @@ struct PT3PickerExitTests {
             return URL(fileURLWithPath: try #require(manager.getSessionFile()))
         }
         let currentFile = try save("Local conversation", in: current)
+        if explicitDefault {
+            let legacyFile = try save("Legacy conversation", in: current)
+            let legacyDirectory = agent.appendingPathComponent("sessions")
+                .appendingPathComponent(legacySessionFolderName(forCwd: current.resolvingSymlinksInPath().path))
+            try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: legacyFile,
+                to: legacyDirectory.appendingPathComponent(legacyFile.lastPathComponent))
+        }
         _ = try save("Remote conversation", in: other)
 
         var master: Int32 = -1
@@ -98,6 +106,10 @@ struct PT3PickerExitTests {
         }
         let currentScreen = try await waitForOutput("Local conversation")
         #expect(!currentScreen.contains("Remote conversation"))
+        if explicitDefault {
+            let legacyScreen = try await waitForOutput("Legacy conversation")
+            #expect(!legacyScreen.contains("Remote conversation"))
+        }
         if damageSelection {
             let original = Data("damaged after the picker opened".utf8)
             try original.write(to: currentFile)

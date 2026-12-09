@@ -337,12 +337,15 @@ struct TestCLIResult {
 func runTestCLI(
     _ arguments: [String],
     agentDirectory: URL,
+    workingDirectory: URL? = nil,
     environmentOverrides: [String: String] = [:],
     mergeOutput: Bool = false
 ) throws -> TestCLIResult {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: testCLIPath())
     process.arguments = arguments
+    process.currentDirectoryURL = workingDirectory
+    process.standardInput = FileHandle.nullDevice
     var environment = ProcessInfo.processInfo.environment
     environment[ENV_AGENT_DIR] = agentDirectory.path
     environment.removeValue(forKey: "OPENAI_API_KEY")

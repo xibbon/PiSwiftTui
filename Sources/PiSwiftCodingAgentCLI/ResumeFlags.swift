@@ -10,7 +10,7 @@ enum ResumeFlags {
         "--provider", "--model", "--api-key", "--mode", "--tui-mode", "-c", "--continue",
         "-r", "--resume", "--thinking", "--no-session", "--session", "--name",
         "--use-theme", "--session-id", "--session-dir", "--verbose", "-p", "--print",
-        "--export", "--list-models", "-l", "--list-models-search",
+        "--export", "--migrate-session-dirs", "--list-models", "-l", "--list-models-search",
         // The tag leaves these out of RESUME_FLAGS (args.ts:78-112) although it has both flags.
         "--offline", "--agent-dir",
     ]

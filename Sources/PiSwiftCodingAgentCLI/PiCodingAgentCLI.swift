@@ -95,6 +95,15 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         if let directory = cli.agentDir {
             setenv("PI_CODING_AGENT_DIR", absoluteAgentDirectory(directory), 1)
         }
+        if cli.migrateSessionDirs {
+            let report = try migrateLegacySessionDirectories()
+            print("Files moved: \(report.movedFileCount)")
+            print("Conflicts skipped: \(report.skippedConflicts.count)")
+            for path in report.skippedConflicts { print("  \(path)") }
+            print("Parent links rewritten: \(report.rewrittenParentLinkCount)")
+            print("Folders removed: \(report.removedFolders.count)")
+            return
+        }
         markCodingAgentEnvironment()
         time("start")
 
@@ -696,6 +705,7 @@ Options:
   -e, --extension <path>     Load an extension file or builtin:<name>
   -ne, --no-extensions       Disable extension discovery and built-in extensions
   --no-mcp                  Disable built-in MCP support: no servers connect and no MCP tools
+  --migrate-session-dirs     Move legacy session files in the active agent directory and exit
   --use-theme <name[/name]>  Set the initial interactive theme for this run
   --                        End option parsing; treat remaining arguments as messages/files
 
