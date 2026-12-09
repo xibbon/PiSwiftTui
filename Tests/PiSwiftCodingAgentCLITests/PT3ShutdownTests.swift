@@ -57,7 +57,7 @@ struct PT3ShutdownTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pt3-tool-\(UUID())")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let model = getModel(provider: .anthropic, modelId: "claude-sonnet-4-5")
+        let model = getModel(provider: .anthropic, modelId: "claude-sonnet-4-6")
         let started = AsyncStream<Void>.makeStream()
         struct AbortedTool: LocalizedError { var errorDescription: String? { "Operation aborted" } }
         let tool = AgentTool(label: "Wait", name: "wait", description: "Wait until aborted",

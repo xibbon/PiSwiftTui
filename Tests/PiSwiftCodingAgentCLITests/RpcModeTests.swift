@@ -29,7 +29,7 @@ private func makeClient(sessionDir: String) -> RpcTestClient {
         cwd: FileManager.default.currentDirectoryPath,
         env: env,
         provider: "anthropic",
-        model: "claude-sonnet-4-5",
+        model: "claude-sonnet-4-6",
         args: []
     ))
 }
@@ -109,7 +109,7 @@ private func value<T>(_ dict: [String: AnyCodable], _ key: String, as type: T.Ty
         let model = value(state, "model", as: [String: Any].self)
         #expect(model != nil)
         #expect(model?["provider"] as? String == "anthropic")
-        #expect(model?["id"] as? String == "claude-sonnet-4-5")
+        #expect(model?["id"] as? String == "claude-sonnet-4-6")
         #expect(value(state, "isStreaming", as: Bool.self) == false)
         #expect(value(state, "messageCount", as: Int.self) == 0)
     }

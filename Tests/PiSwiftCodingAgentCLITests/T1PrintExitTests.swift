@@ -14,10 +14,10 @@ struct T1PrintExitTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let manager = SessionManager.create(root.path, root.appendingPathComponent("sessions").path)
-        manager.appendModelChange("anthropic", "claude-sonnet-4-5")
+        manager.appendModelChange("anthropic", "claude-sonnet-4-6")
         manager.appendMessage(.assistant(AssistantMessage(
             content: [.text(TextContent(text: "Partial answer"))], api: .anthropicMessages,
-            provider: "anthropic", model: "claude-sonnet-4-5",
+            provider: "anthropic", model: "claude-sonnet-4-6",
             usage: Usage(input: 0, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 1), stopReason: .length)))
         let sessionFile = try #require(manager.getSessionFile())
         let binaryDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.arguments[0]).deletingLastPathComponent()
@@ -30,7 +30,7 @@ struct T1PrintExitTests {
         let process = Process()
         process.executableURL = binary
         process.arguments = ["--session", sessionFile, "--continue", "--provider", "anthropic",
-            "--model", "claude-sonnet-4-5", "--api-key", "fixture-key", "--offline",
+            "--model", "claude-sonnet-4-6", "--api-key", "fixture-key", "--offline",
             "--no-extensions", "--no-skills", "--no-prompt-templates", "--nc", "--print"]
             + (json ? ["--mode", "json"] : [])
         process.currentDirectoryURL = root

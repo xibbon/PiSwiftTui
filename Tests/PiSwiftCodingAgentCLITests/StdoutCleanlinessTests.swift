@@ -194,7 +194,7 @@ private func runCLI(
     let result = try await runCLI([
         "--print",
         "--provider", "anthropic",
-        "--model", "claude-sonnet-4-5",
+        "--model", "claude-sonnet-4-6",
         "--system-prompt", noisyPromptPath,
         "--no-session",
         "--no-extensions",
@@ -227,7 +227,7 @@ private func runCLI(
     process.arguments = [
         "--mode", "rpc",
         "--provider", "anthropic",
-        "--model", "claude-sonnet-4-5",
+        "--model", "claude-sonnet-4-6",
         "--system-prompt", noisyPromptPath,
         "--no-session",
         "--no-extensions",
@@ -277,7 +277,7 @@ private func runCLI(
         "--print",
         "--approve",
         "--provider", "anthropic",
-        "--model", "claude-sonnet-4-5",
+        "--model", "claude-sonnet-4-6",
         "--no-session",
         "--no-skills",
         "--no-prompt-templates",
@@ -308,7 +308,7 @@ private func runCLI(
         "--mode", "rpc",
         "--approve",
         "--provider", "anthropic",
-        "--model", "claude-sonnet-4-5",
+        "--model", "claude-sonnet-4-6",
         "--no-session",
         "--no-skills",
         "--no-prompt-templates",
@@ -368,7 +368,7 @@ private func runCLI(
     process.arguments = [
         "--mode", "rpc",
         "--provider", "anthropic",
-        "--model", "claude-sonnet-4-5",
+        "--model", "claude-sonnet-4-6",
         "--no-session",
         "--no-extensions",
         "--no-skills",
@@ -429,7 +429,7 @@ private func assertRpcSignalExit(signal: Int32, expectedStatus: Int32) throws {
     process.arguments = [
         "--mode", "rpc",
         "--provider", "anthropic",
-        "--model", "claude-sonnet-4-5",
+        "--model", "claude-sonnet-4-6",
         "--no-session",
         "--no-extensions",
         "--no-skills",

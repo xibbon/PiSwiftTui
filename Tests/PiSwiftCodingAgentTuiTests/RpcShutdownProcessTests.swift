@@ -51,7 +51,7 @@ struct RpcShutdownProcessTests {
         let process = Process()
         process.executableURL = cli
         process.arguments = ["--mode", "rpc", "--offline", "--approve", "--provider", "anthropic",
-            "--model", "claude-sonnet-4-5", "--no-session", "--no-skills",
+            "--model", "claude-sonnet-4-6", "--no-session", "--no-skills",
             "--no-prompt-templates", "--nc"]
         process.currentDirectoryURL = cwd
         var environment = ProcessInfo.processInfo.environment

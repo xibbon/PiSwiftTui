@@ -181,7 +181,7 @@ struct PT3SignalProcessTests {
         process.executableURL = cli
         process.arguments = [mode == "rpc" ? "--mode" : "--print"] +
             (mode == "rpc" ? ["rpc"] : []) +
-            ["--offline", "--approve", "--provider", "anthropic", "--model", "claude-sonnet-4-5",
+            ["--offline", "--approve", "--provider", "anthropic", "--model", "claude-sonnet-4-6",
              "--no-session", "--no-skills", "--no-prompt-templates", "--nc"]
         process.currentDirectoryURL = cwd
         var environment = ProcessInfo.processInfo.environment
