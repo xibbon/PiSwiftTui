@@ -38,7 +38,9 @@ struct CT2RpcDialogTests {
         #expect(await answer.value == nil)
         #expect(signalCleared)
 
-        let answered = Task { await context.input("Name", nil, options: ExtensionUIDialogOptions(timeout: 1000)) }
+        // 3 s, not 1 s: this @MainActor test can wait for the main actor for more than 1 s when the
+        // suite runs in parallel; the answer must arrive before the timeout.
+        let answered = Task { await context.input("Name", nil, options: ExtensionUIDialogOptions(timeout: 3000)) }
         let answerDeadline = ContinuousClock.now + .seconds(2)
         while requests.withLock({ $0.count < 3 }) && ContinuousClock.now < answerDeadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -46,7 +48,7 @@ struct CT2RpcDialogTests {
         let answeredID = try #require(requests.withLock { $0.last?["id"]?.value as? String })
         pending.resolve(answeredID, response: ["value": AnyCodable("Ada")])
         #expect(await answered.value == "Ada")
-        try await Task.sleep(for: .milliseconds(1100))
+        try await Task.sleep(for: .milliseconds(3100))
         #expect(!pending.contains(answeredID))
 
         let cancelled = CancellationToken()

@@ -11,23 +11,21 @@ struct PT3ResumeHintTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pt3-hint-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("project")
-        let agentDir = root.appendingPathComponent("agent")
         try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
-        let safePath = "--" + cwd.path.replacingOccurrences(of: "/", with: "-") + "--"
-        let defaultDir = agentDir.appendingPathComponent("sessions").appendingPathComponent(safePath)
-        let normal = SessionManager.create(cwd.path, defaultDir.path, sessionId: "normal")
+        let normal = SessionManager.create(cwd.path, sessionId: "normal")
+        defer { try? FileManager.default.removeItem(atPath: normal.getSessionDir()) }
         normal.appendMessage(.user(UserMessage(content: .text("saved"))))
-        #expect(formatResumeCommand(normal, stdoutIsTTY: true, agentDir: agentDir.path) == "pi --session normal")
-        #expect(resumeHintText(normal, stdoutIsTTY: true, useColor: true, agentDir: agentDir.path)
+        #expect(formatResumeCommand(normal, stdoutIsTTY: true) == "pi --session normal")
+        #expect(resumeHintText(normal, stdoutIsTTY: true, useColor: true)
             == "\u{001B}[2mTo resume this session:\u{001B}[22m\npi --session normal\n")
 
         let customDir = root.appendingPathComponent("custom session's dir")
         let custom = SessionManager.create(cwd.path, customDir.path, sessionId: "custom")
         custom.appendMessage(.user(UserMessage(content: .text("saved"))))
         let quoted = quoteIfNeeded(customDir.path)
-        #expect(formatResumeCommand(custom, stdoutIsTTY: true, agentDir: agentDir.path)
+        #expect(formatResumeCommand(custom, stdoutIsTTY: true)
             == "pi --session-dir \(quoted) --session custom")
-        #expect(resumeHintText(custom, stdoutIsTTY: true, useColor: false, agentDir: agentDir.path)
+        #expect(resumeHintText(custom, stdoutIsTTY: true, useColor: false)
             == "To resume this session:\npi --session-dir \(quoted) --session custom\n")
     }
 

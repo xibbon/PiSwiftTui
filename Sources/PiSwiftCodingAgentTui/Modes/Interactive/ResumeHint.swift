@@ -4,24 +4,16 @@ import MiniTui
 import PiSwiftCodingAgent
 
 func resumeArguments(_ manager: SessionManager, agentDir: String = getAgentDir(),
-                     defaultAgentDir: Bool = usesDefaultAgentDir(),
-                     defaultSessionDir: Bool? = nil) -> [String]? {
-    guard manager.isPersisted(), let file = manager.getSessionFile(),
-          FileManager.default.fileExists(atPath: file) else { return nil }
+                     defaultAgentDir: Bool = usesDefaultAgentDir()) -> [String]? {
+    guard let target = manager.getResumeTarget() else { return nil }
     var parts = [APP_NAME]
     if !defaultAgentDir {
         parts += ["--agent-dir", URL(fileURLWithPath: agentDir).standardizedFileURL.path]
     }
-    let cwd = manager.getCwd()
-    let safePath = "--" + cwd.replacingOccurrences(of: "\\", with: "-")
-        .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + "--"
-    let suppliedDefaultDir = URL(fileURLWithPath: agentDir).appendingPathComponent("sessions")
-        .appendingPathComponent(safePath).standardizedFileURL.path
-    let usesSuppliedDefaultDir = URL(fileURLWithPath: manager.getSessionDir()).standardizedFileURL.path == suppliedDefaultDir
-    if !(defaultSessionDir ?? (manager.usesDefaultSessionDir() || usesSuppliedDefaultDir)) {
-        parts += ["--session-dir", manager.getSessionDir()]
+    if let customDirectory = manager.getCustomSessionDir() {
+        parts += ["--session-dir", customDirectory]
     }
-    parts += ["--session", manager.getSessionId()]
+    parts += ["--session", target]
     return parts
 }
 
@@ -37,10 +29,9 @@ func programResumeCommand(_ manager: SessionManager, flags: [String],
 }
 
 func formatResumeCommand(_ manager: SessionManager, stdoutIsTTY: Bool = isatty(STDOUT_FILENO) == 1,
-                         agentDir: String = getAgentDir(), defaultAgentDir: Bool = usesDefaultAgentDir(),
-                         defaultSessionDir: Bool? = nil) -> String? {
+                         agentDir: String = getAgentDir(), defaultAgentDir: Bool = usesDefaultAgentDir()) -> String? {
     guard stdoutIsTTY, let parts = resumeArguments(manager, agentDir: agentDir,
-        defaultAgentDir: defaultAgentDir, defaultSessionDir: defaultSessionDir) else { return nil }
+        defaultAgentDir: defaultAgentDir) else { return nil }
     return parts.map(quoteIfNeeded).joined(separator: " ")
 }
 

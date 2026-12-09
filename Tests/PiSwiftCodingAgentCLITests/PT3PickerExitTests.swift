@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import PiSwiftAI
 import PiSwiftCodingAgent
 import Testing
 @testable import PiSwiftCodingAgentCLI
@@ -27,6 +28,79 @@ func pt3PickerExitFixture() async throws {
 
 @Suite("PT3 startup picker exit", .serialized)
 struct PT3PickerExitTests {
+    @Test(arguments: [false, true])
+    func startupResumeListsBothScopesAndCancels(explicitDefault: Bool) async throws {
+        let build = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(".build")
+        let root = build.appendingPathComponent("ct3-startup-\(UUID())")
+        let current = root.appendingPathComponent("current")
+        let other = root.appendingPathComponent("other")
+        let agent = root.appendingPathComponent("agent")
+        for folder in [current, other, agent] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+        let flat = root.appendingPathComponent("shared sessions").path
+        func directory(for project: URL) -> String {
+            explicitDefault ? getDefaultSessionDir(cwd: project.resolvingSymlinksInPath().path, agentDir: agent.path) : flat
+        }
+        for (project, text) in [(current, "Local conversation"), (other, "Remote conversation")] {
+            let manager = SessionManager.create(project.resolvingSymlinksInPath().path, directory(for: project))
+            manager.appendMessage(.user(UserMessage(content: .text(text))))
+        }
+
+        var master: Int32 = -1
+        var slave: Int32 = -1
+        try #require(openpty(&master, &slave, nil, nil, nil) == 0)
+        defer { close(master); close(slave) }
+        let outputURL = root.appendingPathComponent("output")
+        try Data().write(to: outputURL)
+        let output = try FileHandle(forWritingTo: outputURL)
+        defer { try? output.close() }
+        let process = Process()
+        process.executableURL = build.appendingPathComponent("out/Products/Debug/pi-coding-agent")
+        process.currentDirectoryURL = current
+        process.arguments = ["--resume", "--session-dir", directory(for: current), "--agent-dir", agent.path,
+                             "--offline", "--no-approve", "--no-extensions"]
+        var environment = ProcessInfo.processInfo.environment
+        environment[ENV_AGENT_DIR] = root.appendingPathComponent("unused-profile").path
+        environment["TERM"] = "xterm-256color"
+        process.environment = environment
+        process.standardInput = FileHandle(fileDescriptor: slave, closeOnDealloc: false)
+        process.standardOutput = output
+        process.standardError = output
+        try process.run()
+        defer { if process.isRunning { kill(process.processIdentifier, SIGKILL); process.waitUntilExit() } }
+
+        func waitForOutput(_ text: String) async throws -> String {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var screen = ""
+            repeat {
+                screen = String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
+                if screen.contains(text) { return screen }
+                if !process.isRunning { break }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+            screen = String(decoding: try Data(contentsOf: outputURL), as: UTF8.self)
+            try #require(screen.contains(text), "Missing \(text) in \(screen)")
+            return screen
+        }
+        let currentScreen = try await waitForOutput("Local conversation")
+        #expect(!currentScreen.contains("Remote conversation"))
+        var tab: UInt8 = 9
+        try #require(write(master, &tab, 1) == 1)
+        _ = try await waitForOutput("Remote conversation")
+        var escape: UInt8 = 27
+        try #require(write(master, &escape, 1) == 1)
+        _ = try await waitForOutput("No session selected")
+        let deadline = ContinuousClock.now + .seconds(15)
+        while process.isRunning && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(!process.isRunning)
+        #expect(process.terminationReason == .exit && process.terminationStatus == 0)
+    }
+
     @Test("startup picker restores terminal before returning", .timeLimit(.minutes(1)), arguments: ["config", "resume"])
     func pickerRestorePrecedesContinuation(_ mode: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pt3-picker-\(UUID())")

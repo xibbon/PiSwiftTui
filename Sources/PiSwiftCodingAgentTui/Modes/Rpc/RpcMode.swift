@@ -6,23 +6,34 @@ import PiSwiftAgent
 import PiSwiftCodingAgent
 
 final class PendingHookRequests: Sendable {
-    private let state = LockedState<[String: @Sendable ([String: AnyCodable]) -> Void]>([:])
+    private typealias Handler = @Sendable ([String: AnyCodable]) -> Void
+    private let state = LockedState<[String: Handler]?>([:])
 
-    func register(_ id: String, handler: @escaping @Sendable ([String: AnyCodable]) -> Void) {
+    func register(_ id: String, handler: @escaping @Sendable ([String: AnyCodable]) -> Void) -> Bool {
         state.withLock { handlers in
-            handlers[id] = handler
+            guard handlers != nil else { return false }
+            handlers?[id] = handler
+            return true
         }
     }
 
     func resolve(_ id: String, response: [String: AnyCodable]) {
         let handler = state.withLock { handlers in
-            handlers.removeValue(forKey: id)
+            handlers?.removeValue(forKey: id)
         }
         handler?(response)
     }
 
     func contains(_ id: String) -> Bool {
-        state.withLock { $0[id] != nil }
+        state.withLock { $0?[id] != nil }
+    }
+
+    func close() {
+        let handlers = state.withLock { current in
+            defer { current = nil }
+            return current ?? [:]
+        }
+        for handler in handlers.values { handler(["cancelled": AnyCodable(true)]) }
     }
 }
 
@@ -132,7 +143,11 @@ final class RpcHookUIContext: HookUIContext {
         return await runExtensionDialog(options: options, defaultValue: defaultValue) {
             await withTaskCancellationHandler {
                 await withCheckedContinuation { continuation in
-                    pending.register(id) { response in continuation.resume(returning: decode(response)) }
+                    let registered = pending.register(id) { response in continuation.resume(returning: decode(response)) }
+                    guard registered else {
+                        continuation.resume(returning: defaultValue)
+                        return
+                    }
                     if Task.isCancelled {
                         pending.resolve(id, response: ["cancelled": AnyCodable(true)])
                     } else {
@@ -230,25 +245,11 @@ final class RpcHookUIContext: HookUIContext {
     }
 
     func editor(_ title: String, _ prefill: String?) async -> String? {
-        let id = UUID().uuidString
-        return await withCheckedContinuation { continuation in
-            pending.register(id) { response in
-                if response["cancelled"]?.value as? Bool == true {
-                    continuation.resume(returning: nil)
-                } else if let value = response["value"]?.value as? String {
-                    continuation.resume(returning: value)
-                } else {
-                    continuation.resume(returning: nil)
-                }
-            }
-            var payload: [String: Any] = [
-                "type": "hook_ui_request",
-                "id": id,
-                "method": "editor",
-                "title": title,
-            ]
-            if let prefill { payload["prefill"] = prefill }
-            output.send(payload)
+        var payload: [String: Any] = ["method": "editor", "title": title]
+        if let prefill { payload["prefill"] = prefill }
+        return await request(options: nil, defaultValue: nil as String?, payload: payload) { response in
+            guard response["cancelled"]?.value as? Bool != true else { return nil }
+            return response["value"]?.value as? String
         }
     }
 
@@ -305,8 +306,7 @@ private func makeErrorResponse(_ id: Any?, _ command: String, _ message: String)
     return response
 }
 
-/// In-flight manual compactions. Each task removes itself when it finishes, so the set stays
-/// bounded for long-lived drivers. EOF joins whatever is still running.
+/// Each command removes its task when it finishes. EOF joins the remaining tasks.
 final class PendingCompactionTasks: Sendable {
     private let tasks = Mutex<[UUID: Task<Void, Never>]>([:])
 
@@ -429,7 +429,8 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
     let (inputLines, inputContinuation) = AsyncStream<String>.makeStream()
     shutdown.attach(inputContinuation, session: session)
     await installDefaultToolHtmlRenderer(session)
-    let pendingCompactions = PendingCompactionTasks()
+    let pendingCommands = PendingCompactionTasks()
+    let pendingRuns = PendingCompactionTasks()
 
     // Upstream refreshes the catalogs here in the background (interactive mode starts its own
     // refresh after TUI initialization). RPC startup must not wait on the network.
@@ -581,19 +582,20 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
             continue
         }
 
-        // Manual compaction must not block the input loop: abort can cancel it.
-        if commandType == "compact" {
+        // Keep reading while a prompt awaits input or a compaction awaits an abort.
+        if commandType == "prompt" || commandType == "compact" {
             let request = mapToAnyCodable(dict)
-            let compactionSession = session
             shutdown.beginCommand()
-            pendingCompactions.run {
+            pendingCommands.run {
                 let command = request.mapValues(\.jsonValue)
-                do {
-                    output.send(try await handleRpcCommand("compact", command, compactionSession, output))
-                } catch {
-                    output.send(makeErrorResponse(command["id"], "compact", error.localizedDescription))
+                if let run = await dispatchRpcCommand(commandType, command, session, output, runtime: runtime) {
+                    pendingRuns.run {
+                        _ = await run.result
+                        shutdown.endCommand()
+                    }
+                } else {
+                    shutdown.endCommand()
                 }
-                shutdown.endCommand()
             }
             continue
         }
@@ -601,22 +603,33 @@ func runRpcMode(_ session: AgentSession, runtime: AgentSessionRuntime? = nil,
         await dispatchRpcCommand(commandType, dict, session, output, runtime: runtime)
         shutdown.endCommand()
     }
-    await pendingCompactions.waitForAll()
+    pendingHookRequests.close()
+    await pendingCommands.waitForAll()
+    let active = currentSession.withLock { $0 }
+    if pendingRuns.count > 0, active.isStreaming { await active.abort() }
+    await pendingRuns.waitForAll()
 }
 
+@discardableResult
 func dispatchRpcCommand(_ type: String, _ command: [String: Any], _ session: AgentSession,
-                        _ output: RpcOutput, runtime: AgentSessionRuntime? = nil) async {
+                        _ output: RpcOutput, runtime: AgentSessionRuntime? = nil) async -> Task<Void, Error>? {
     if type == "get_messages" {
         output.sendLine(encodeRpcMessagesResponse(command["id"], messages: session.messages))
-        return
+        return nil
     }
     do {
+        if type == "prompt" {
+            return try await submitRpcPrompt(command, session, output: output).run
+        }
         output.send(try await handleRpcCommand(type, command, session, output, runtime: runtime))
-    } catch AgentSessionRuntimeError.switchCancelled {
+    } catch AgentSessionRuntimeError.switchCancelled where type != "prompt" {
         output.send(makeSuccessResponse(command["id"], type, ["cancelled": true]))
+    } catch let error as RpcClientError where type == "prompt" {
+        output.send(makeErrorResponse(command["id"], type, error.message))
     } catch {
         output.send(makeErrorResponse(command["id"], type, error.localizedDescription))
     }
+    return nil
 }
 
 func encodeRpcMessagesResponse(_ id: Any?, messages: [AgentMessage]) -> String {
@@ -624,6 +637,49 @@ func encodeRpcMessagesResponse(_ id: Any?, messages: [AgentMessage]) -> String {
     return replacingJSONMembers(envelope, with: [
         "data": .object([("messages", .array(messages.map(encodeAgentMessageJSON)))])
     ]).serialized()
+}
+
+/// A prompt submitted during settlement can return before its deferred preflight runs.
+/// Finish the stream if the session releases that callback without a disposition.
+private final class RpcPromptPreflight: Sendable {
+    let continuation: AsyncStream<PromptDisposition>.Continuation
+
+    init(_ continuation: AsyncStream<PromptDisposition>.Continuation) {
+        self.continuation = continuation
+    }
+
+    deinit { continuation.finish() }
+}
+
+private func submitRpcPrompt(
+    _ dict: [String: Any], _ session: AgentSession, output: RpcOutput? = nil
+) async throws -> (response: [String: Any], run: Task<Void, Error>?) {
+    let id = dict["id"].map(AnyCodable.init)
+    guard let message = dict["message"] as? String else {
+        let error = makeErrorResponse(id?.jsonValue, "prompt", "Missing message")
+        output?.send(error)
+        return (error, nil)
+    }
+    @Sendable func response(_ disposition: PromptDisposition) -> [String: Any] {
+        makeSuccessResponse(id?.jsonValue, "prompt", ["disposition": disposition.rawValue])
+    }
+    let images = decodeImages(dict["images"])
+    let (accepted, continuation) = AsyncStream<PromptDisposition>.makeStream()
+    let promptTask = try await session.submitPrompt(
+        message,
+        options: PromptOptions(expandSlashCommands: nil, images: images, source: .rpc,
+            streamingBehavior: (dict["streamingBehavior"] as? String).flatMap(HookInputStreamingBehavior.init(rawValue:)),
+            preflightResult: { [preflight = RpcPromptPreflight(continuation)] value in
+                output?.send(response(value))
+                preflight.continuation.yield(value)
+                preflight.continuation.finish()
+            })
+    )
+    var iterator = accepted.makeAsyncIterator()
+    guard let disposition = await iterator.next() else {
+        throw RpcClientError("Prompt preflight returned no disposition")
+    }
+    return (response(disposition), disposition == .started ? promptTask : nil)
 }
 
 func handleRpcCommand(
@@ -637,27 +693,7 @@ func handleRpcCommand(
 
     switch commandType {
     case "prompt":
-        guard let message = dict["message"] as? String else {
-            return makeErrorResponse(idValue, "prompt", "Missing message")
-        }
-        let images = decodeImages(dict["images"])
-        let (accepted, continuation) = AsyncStream<PromptDisposition>.makeStream()
-        let promptTask = try await session.submitPrompt(
-            message,
-            options: PromptOptions(expandSlashCommands: nil, images: images, source: .rpc,
-                streamingBehavior: (dict["streamingBehavior"] as? String).flatMap(HookInputStreamingBehavior.init(rawValue:)),
-                preflightResult: { value in
-                    continuation.yield(value)
-                    continuation.finish()
-                })
-        )
-        // Preflight errors are returned by submitPrompt. Later run errors use agent events.
-        Task { _ = try? await promptTask.value }
-        var iterator = accepted.makeAsyncIterator()
-        guard let disposition = await iterator.next() else {
-            throw RpcClientError("Prompt preflight returned no disposition")
-        }
-        return makeSuccessResponse(idValue, "prompt", ["disposition": disposition.rawValue])
+        return try await submitRpcPrompt(dict, session).response
 
     case "steer":
         guard let message = dict["message"] as? String else {

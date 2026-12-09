@@ -209,20 +209,12 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
             let sessionDir = parsed.sessionDir
                 ?? getSessionDirEnvironmentOverride()
                 ?? settingsManager.getSessionDir()
-            let cwdValue = cwd
+            let loaders = sessionPickerLoaders(for: SessionManager.create(cwd, sessionDir))
             resumeSession = await selectSession(
                 settingsManager: settingsManager,
                 projectTrusted: trust.trusted,
-                currentSessionsLoader: { onPartial in
-                    try await SessionManager.list(cwdValue, sessionDir, onPartial: onPartial)
-                },
-                allSessionsLoader: { onPartial in
-                    if let sessionDir, !sessionDir.isEmpty {
-                        try await SessionManager.list(cwdValue, sessionDir, onPartial: onPartial)
-                    } else {
-                        try await SessionManager.listAll(onPartial: onPartial)
-                    }
-                }
+                currentSessionsLoader: loaders.current,
+                allSessionsLoader: loaders.all
             )
             if resumeSession == nil {
                 writeAfterStartupPicker("No session selected\n")

@@ -320,11 +320,9 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pt3-hint-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
         let cwd = root.appendingPathComponent("project")
-        let agentDir = root.appendingPathComponent("agent")
         try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
-        let safePath = "--" + cwd.path.replacingOccurrences(of: "/", with: "-") + "--"
-        let sessionDir = agentDir.appendingPathComponent("sessions").appendingPathComponent(safePath)
-        let manager = SessionManager.create(cwd.path, sessionDir.path, sessionId: "persisted")
+        let manager = SessionManager.create(cwd.path, sessionId: "persisted")
+        defer { try? FileManager.default.removeItem(atPath: manager.getSessionDir()) }
         manager.appendMessage(.user(UserMessage(content: .text("saved"))))
         let session = portSession(sessionManager: manager); defer { session.dispose() }
         let terminal = PortTerminal()
@@ -337,7 +335,7 @@ private func openAIReasoningMessage(count: Int, reasons: [String], timestamp: In
         terminal.writes = ""
         let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
         let mode = InteractiveMode(session: session, tui: tui, editor: editor, renderer: renderer)
-        mode.stopInteractiveTui(output, stdoutIsTTY: true, agentDir: agentDir.path)
+        mode.stopInteractiveTui(output, stdoutIsTTY: true)
         #expect(terminal.writes.contains("TRANSCRIPT_SENTINEL") == (output == .transcript))
         let label = ProcessInfo.processInfo.environment["NO_COLOR"] == nil
             ? "\u{001B}[2mTo resume this session:\u{001B}[22m" : "To resume this session:"

@@ -4852,6 +4852,13 @@ public final class InteractiveMode {
                 currentLeafId: leafId,
                 terminalHeight: height,
                 onSelect: { [weak self] entryId in
+                    let manager = session.sessionManager
+                    if entryId == manager.getLeafId(), let entry = manager.getEntry(entryId),
+                       resolveTreeNavigationTarget(entry).newLeafId == entryId {
+                        done()
+                        self?.showStatus("Already at this point")
+                        return
+                    }
                     done()
                     Task {
                         guard let self else { return }
@@ -4865,8 +4872,9 @@ public final class InteractiveMode {
                         }
                         self.chatContainer.clear()
                         self.renderInitialMessages()
-                        if let editorText = result.editorText {
-                            self.editor?.setText(editorText)
+                        if let text = result.editorText, !text.isEmpty, let editor = self.editor,
+                           editor.getText().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            editor.setText(text)
                         }
                         self.showStatus("Navigated to selected point")
                     }
@@ -4885,14 +4893,11 @@ public final class InteractiveMode {
     @MainActor
     private func showSessionSelector() {
         guard let session else { return }
+        let loaders = sessionPickerLoaders(for: session.sessionManager)
         showSelector { done in
             let selector = SessionSelectorComponent(
-                currentSessionsLoader: { onPartial in
-                    try await SessionManager.list(session.sessionManager.getCwd(), session.sessionManager.getSessionDir(), onPartial: onPartial)
-                },
-                allSessionsLoader: { onPartial in
-                    try await SessionManager.listAll(onPartial: onPartial)
-                },
+                currentSessionsLoader: loaders.current,
+                allSessionsLoader: loaders.all,
                 onSelect: { [weak self] sessionPath in
                     guard let self else { return }
                     done()
@@ -4940,7 +4945,7 @@ public final class InteractiveMode {
 
     @MainActor
     func handleResumeSession(_ sessionPath: String) async {
-        guard let session else { return }
+        guard session != nil else { return }
         if let runtime {
             do {
                 _ = try await runtime.switchSessionRebinding(sessionPath)
@@ -4955,8 +4960,7 @@ public final class InteractiveMode {
                     if choice == issue.options[0] {
                         next = try await runtime.continueMissingCwd(sessionPath, in: issue.fallbackCwd)
                     } else if choice == issue.options[1] {
-                        next = try await runtime.forkMissingCwd(sessionPath, into: issue.fallbackCwd,
-                            sessionDir: session.sessionManager.getSessionDir())
+                        next = try await runtime.forkMissingCwd(sessionPath, into: issue.fallbackCwd)
                     } else {
                         showStatus("Resume cancelled")
                         return
@@ -4997,8 +5001,7 @@ public final class InteractiveMode {
                 if choice == issue.options[0] {
                     next = try await runtime.continueMissingCwd(path, in: issue.fallbackCwd)
                 } else if choice == issue.options[1] {
-                    next = try await runtime.forkMissingCwd(path, into: issue.fallbackCwd,
-                        sessionDir: session?.sessionManager.getSessionDir())
+                    next = try await runtime.forkMissingCwd(path, into: issue.fallbackCwd)
                 } else {
                     showStatus("Resume cancelled")
                     return HookCommandResult(cancelled: true)
@@ -5105,7 +5108,7 @@ public final class InteractiveMode {
 
     @MainActor
     func handleImportSession(_ rawPath: String) async {
-        guard let runtime, let session else {
+        guard let runtime, session != nil else {
             showError("Session import is unavailable")
             return
         }
@@ -5141,8 +5144,7 @@ public final class InteractiveMode {
                 } catch { showError("Failed to import session: \(error.localizedDescription)") }
             } else if choice == issue.options[1] {
                 do {
-                    let next = try await runtime.forkAndSwitch(resolved, into: issue.fallbackCwd,
-                        sessionDir: session.sessionManager.getSessionDir())
+                    let next = try await runtime.forkAndSwitch(resolved, into: issue.fallbackCwd)
                     showRuntimeDiagnostics()
                     showStatus("Forked into new session \(next.sessionManager.getSessionId()) in \(issue.fallbackCwd)")
                 } catch { showError("Failed to import session: \(error.localizedDescription)") }

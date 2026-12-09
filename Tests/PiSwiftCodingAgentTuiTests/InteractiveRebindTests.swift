@@ -77,6 +77,61 @@ struct InteractiveRebindTests {
         #expect(parseImportSessionPath("  ") == nil)
     }
 
+    @Test(arguments: ["resume", "hook", "import"], [false, true])
+    func missingCwdForkInheritsDirectory(_ action: String, custom: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ct3-runtime-\(UUID())")
+        let current = root.appendingPathComponent("current")
+        try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = custom ? root.appendingPathComponent("shared").path : nil
+        let manager = SessionManager.create(current.path, directory)
+        let destination = manager.getSessionDir()
+        defer { if !custom { try? FileManager.default.removeItem(atPath: destination) } }
+        let initial = t3aSession(manager: manager)
+        let source = SessionManager.create(root.appendingPathComponent("gone").path,
+            root.appendingPathComponent("external").path)
+        source.appendMessage(.user(UserMessage(content: .text("keep original"))))
+        let path = try #require(source.getSessionFile())
+        let runtime = AgentSessionRuntime(agentDir: root.path,
+            factory: { args in t3aSession(manager: args.sessionManager) }, initialSession: initial)
+        defer { runtime.dispose() }
+        let tui = TUI(terminal: RebindTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: initial, tui: tui, editor: editor, runtime: runtime)
+        tui.start()
+        defer { tui.stop() }
+        let switching = Task {
+            switch action {
+            case "resume": await mode.handleResumeSession(path)
+            case "hook": _ = await mode.switchSessionFromHook(path, options: nil)
+            default: await mode.handleImportSession(path)
+            }
+        }
+        var dialog = try await waitForSelector(tui)
+        if action == "import" {
+            dialog.handleInput("\r")
+            dialog = try await waitForSelector(tui, after: dialog)
+        }
+        // The recovery dialog keeps its chosen cwd if the live manager switches files.
+        let other = root.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        manager.setSessionFile(path, cwdOverride: other.path)
+        let otherDestination = manager.getSessionDir()
+        defer { if !custom { try? FileManager.default.removeItem(atPath: otherDestination) } }
+        #expect(manager.getCwd() == other.path)
+        #expect((otherDestination == destination) == custom)
+        dialog.handleInput("\u{001B}[B")
+        dialog.handleInput("\r")
+        await switching.value
+        let fork = try #require(runtime.session?.sessionManager)
+        let forkPath = try #require(fork.getSessionFile())
+        #expect(fork.getCwd() == current.path)
+        #expect(fork.getCustomSessionDir() == (custom ? destination : nil))
+        #expect(URL(fileURLWithPath: forkPath).deletingLastPathComponent().path == destination)
+        #expect(fork.getSessionId() != source.getSessionId())
+        #expect(FileManager.default.fileExists(atPath: path))
+    }
+
     @Test func replacementFooterReadsTargetBranch() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-tui-footer-\(UUID())")
         let git = directory.appendingPathComponent(".git")

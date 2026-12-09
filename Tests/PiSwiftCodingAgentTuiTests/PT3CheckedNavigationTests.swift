@@ -29,6 +29,41 @@ private actor PT3Gate {
     func release() { continuation?.resume(); continuation = nil }
 }
 
+@MainActor
+private struct TreeHost {
+    let manager = SessionManager.inMemory("/tmp")
+    let preparations = LockedState<[TreePreparation]>([])
+    let tui = TUI(terminal: PT3Terminal())
+    let session: AgentSession
+    let editor: CustomEditor
+    let mode: InteractiveMode
+
+    init(cancel: Bool = false, input: HookHandler? = nil) {
+        let registry = ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
+        let api = HookAPI()
+        api.on("session_before_tree") { [preparations] (event: SessionBeforeTreeEvent, _: HookContext) in
+            preparations.withLock { $0.append(event.preparation) }
+            return SessionBeforeTreeResult(cancel: cancel)
+        }
+        var handlers = api.handlers
+        if let input { handlers["input"] = [input] }
+        let hook = LoadedHook(path: "tree", resolvedPath: "tree", handlers: handlers, isExtension: true)
+        let runner = HookRunner([hook], manager.getCwd(), manager, registry)
+        session = t3aSession(manager: manager, registry: registry, runner: runner)
+        editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        mode = InteractiveMode(session: session, tui: tui, editor: editor)
+    }
+
+    func openTree() async throws -> TreeSelectorComponent {
+        await mode.handleEditorSubmit("/tree")
+        return try #require(tui.getFocusedComponent() as? TreeSelectorComponent)
+    }
+
+    func hasStatus(_ status: String) -> Bool {
+        mode.chatContainer.render(width: 100).joined().contains(status)
+    }
+}
+
 @MainActor @Suite("PT3 checked navigation", .serialized)
 struct PT3CheckedNavigationTests {
     private func host() -> (AgentSession, HookRunner, InteractiveMode) {
@@ -49,6 +84,77 @@ struct PT3CheckedNavigationTests {
             try? await Task.sleep(for: .milliseconds(5))
         }
         return condition()
+    }
+
+    @Test(arguments: ["  ", "keep this draft"])
+    func treeRestoresSelectedUserLeaf(draft: String) async throws {
+        let host = TreeHost()
+        defer { host.session.dispose() }
+        let parent = host.manager.appendMessage(.assistant(t3aAssistant()))
+        let user = host.manager.appendMessage(.user(UserMessage(content: .text("retry me"))))
+        let selector = try await host.openTree()
+        host.editor.setText(draft)
+        selector.handleInput("\r")
+
+        #expect(await waitUntil { host.hasStatus("Navigated to selected point") })
+        #expect(host.tui.getFocusedComponent() === host.editor)
+        #expect(host.manager.getLeafId() == parent)
+        #expect(host.editor.getText() == (draft == "  " ? "retry me" : draft))
+        let preparations = host.preparations.withLock { $0 }
+        #expect(preparations.map(\.targetId) == [user])
+        #expect(preparations.map(\.userWantsSummary) == [false])
+    }
+
+    @Test(arguments: [false, true])
+    func treeChecksLiveAssistantLeaf(advanceAfterOpening: Bool) async throws {
+        let host = TreeHost()
+        defer { host.session.dispose() }
+        let selected = host.manager.appendMessage(.assistant(t3aAssistant()))
+        let selector = try await host.openTree()
+        if advanceAfterOpening {
+            host.manager.appendMessage(.user(UserMessage(content: .text("later"))))
+        }
+        selector.handleInput("\r")
+
+        let status = advanceAfterOpening ? "Navigated to selected point" : "Already at this point"
+        #expect(await waitUntil { host.hasStatus(status) })
+        #expect(host.tui.getFocusedComponent() === host.editor)
+        #expect(host.manager.getLeafId() == selected)
+        #expect(host.preparations.withLock { $0.map(\.targetId) } == (advanceAfterOpening ? [selected] : []))
+    }
+
+    @Test func treeHonorsNavigationVeto() async throws {
+        let host = TreeHost(cancel: true)
+        defer { host.session.dispose() }
+        let user = host.manager.appendMessage(.user(UserMessage(content: .text("retry me"))))
+        let selector = try await host.openTree()
+        selector.handleInput("\r")
+        #expect(await waitUntil { host.hasStatus("Navigation cancelled") })
+        #expect(host.manager.getLeafId() == user)
+        #expect(host.editor.getText().isEmpty)
+    }
+
+    @Test func treeReportsPendingPreflightWhileIdle() async throws {
+        let holdingInput = LockedState(false)
+        let release = AsyncStream<Void>.makeStream()
+        let host = TreeHost { _, _ in
+            holdingInput.withLock { $0 = true }
+            for await _ in release.stream {}
+            return InputEventResult.handled
+        }
+        defer { host.session.dispose() }
+        let user = host.manager.appendMessage(.user(UserMessage(content: .text("retry me"))))
+        let prompt = Task { try await host.session.prompt("held") }
+        defer { release.continuation.finish() }
+        try #require(await waitUntil { holdingInput.withLock { $0 } })
+        #expect(!host.session.isStreaming)
+        let selector = try await host.openTree()
+        selector.handleInput("\r")
+        #expect(await waitUntil { host.hasStatus("Wait for the current response to finish before navigating the session tree.") })
+        #expect(host.manager.getLeafId() == user)
+        #expect(host.preparations.withLock { $0.isEmpty })
+        release.continuation.finish()
+        try await prompt.value
     }
 
     // v1.5.2 c3b938e3e, suite/regressions/9221-reload-during-tool.test.ts.

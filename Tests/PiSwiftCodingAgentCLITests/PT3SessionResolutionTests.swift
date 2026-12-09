@@ -31,6 +31,33 @@ private enum PT3SessionProcessError: Error { case timeout }
 
 @Suite("PT3 session argument resolution")
 struct PT3SessionResolutionTests {
+    @Test(arguments: ["ct3-other-session", "ct3-oth"])
+    func globalLookupUsesFlatCustomStorage(_ argument: String) async throws {
+        let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
+        _ = try fixture.save("ct3-local", cwd: fixture.current)
+        let path = try fixture.save("ct3-other-session", cwd: fixture.other)
+        let result = await resolveSessionArgument(argument, cwd: fixture.current.path,
+            sessionDir: fixture.sessionDir.path, agentDir: fixture.agentDir.path)
+        #expect(result == .global(path: path, cwd: fixture.other.path))
+    }
+
+    @Test func explicitCwdDefaultSearchesTheSelectedAgentProfile() async throws {
+        let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
+        let cwdDefault = SessionManager.create(fixture.current.path).getSessionDir()
+        let otherDir = getDefaultSessionDir(cwd: fixture.other.path, agentDir: fixture.agentDir.path)
+        let other = SessionManager.create(fixture.other.path, otherDir, sessionId: "ct3-profile-session")
+        other.appendMessage(.user(UserMessage(content: .text("saved"))))
+        let path = try #require(other.getSessionFile())
+        let result = await resolveSessionArgument("ct3-profile", cwd: fixture.current.path,
+            sessionDir: cwdDefault, agentDir: fixture.agentDir.path)
+        guard case .global(let found, let sourceCwd) = result else {
+            Issue.record("Expected a session from the selected profile")
+            return
+        }
+        #expect(URL(fileURLWithPath: found).resolvingSymlinksInPath() == URL(fileURLWithPath: path).resolvingSymlinksInPath())
+        #expect(sourceCwd == fixture.other.path)
+    }
+
     @Test func pathArgumentOpensPathRelativeToCwd() async throws {
         let fixture = PT3SessionsFixture(); try fixture.prepare(); defer { fixture.remove() }
         let path = try fixture.save("path-id", cwd: fixture.current)

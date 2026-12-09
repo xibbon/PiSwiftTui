@@ -9,6 +9,17 @@ private enum SessionScope: String {
 
 public typealias SessionsLoader = @Sendable (_ onPartial: @escaping SessionListSnapshotProgress) async throws -> [SessionInfo]
 
+package func sessionPickerLoaders(for manager: SessionManager) -> (current: SessionsLoader, all: SessionsLoader) {
+    (
+        current: { onPartial in
+            try await SessionManager.list(manager.getCwd(), manager.getCustomSessionDir(), onPartial: onPartial)
+        },
+        all: { onPartial in
+            try await SessionManager.listAll(customSessionDir: manager.getCustomSessionDir(), onPartial: onPartial)
+        }
+    )
+}
+
 /// Formats a session date as a relative time string
 func formatSessionDate(_ date: Date) -> String {
     formatSessionDate(date, relativeTo: Date())

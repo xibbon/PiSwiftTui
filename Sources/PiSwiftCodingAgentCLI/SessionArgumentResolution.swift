@@ -54,8 +54,8 @@ func resolveSessionArgument(
     if let prefix = local.first(where: { $0.id.hasPrefix(argument) }) { return .local(prefix.path) }
 
     let all: [SessionInfo]
-    if let sessionDir, !sessionDir.isEmpty {
-        all = await listAllSessionsInDirectory(sessionDir)
+    if let customDir = SessionManager.create(cwd, sessionDir).getCustomSessionDir() {
+        all = await SessionManager.listAll(customSessionDir: customDir)
     } else {
         all = await SessionManager.listAll(inAgentDir: agentDir)
     }
@@ -63,17 +63,4 @@ func resolveSessionArgument(
         return .global(path: match.path, cwd: match.cwd)
     }
     return .notFound(argument)
-}
-
-/// The library's project list filters a custom directory by cwd. Inspect each cwd, then use that list API.
-private func listAllSessionsInDirectory(_ directory: String) async -> [SessionInfo] {
-    guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory) else { return [] }
-    let paths = names.filter { $0.hasSuffix(".jsonl") }.map { URL(fileURLWithPath: directory).appendingPathComponent($0).path }
-    let cwds = Set(paths.compactMap { try? SessionManager.openValidated($0).getCwd() })
-    var sessions: [SessionInfo] = []
-    for cwd in cwds { sessions += await SessionManager.list(cwd, directory) }
-    return sessions.sorted {
-        if $0.modified != $1.modified { return $0.modified > $1.modified }
-        return $0.path > $1.path
-    }
 }

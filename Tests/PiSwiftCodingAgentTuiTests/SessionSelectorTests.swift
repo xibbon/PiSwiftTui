@@ -1,8 +1,43 @@
 import Foundation
 import MiniTui
+import PiSwiftAI
+import Synchronization
 import Testing
 @testable import PiSwiftCodingAgent
 @testable import PiSwiftCodingAgentTui
+
+@Test(arguments: [false, true])
+func sessionPickerPublishesAndCancelsFlatDirectoryScans(allProjects: Bool) async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("ct3-picker-\(UUID())")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let cwd = root.appendingPathComponent("current").path
+    let other = root.appendingPathComponent("other").path
+    let directory = root.appendingPathComponent("sessions").path
+    let ids = (0..<12).map { "session-\($0)" }
+    for (index, id) in ids.enumerated() {
+        let manager = SessionManager.create(index == 0 ? cwd : other, directory, sessionId: id)
+        manager.appendMessage(.user(UserMessage(content: .text(id))))
+    }
+
+    let loaders = sessionPickerLoaders(for: SessionManager.create(cwd, directory))
+    let load = allProjects ? loaders.all : loaders.current
+    let expected = Set(allProjects ? ids : [ids[0]])
+    let progress = Mutex<[(Int, Set<String>)]>([])
+    let sessions = try await load { loaded, total, snapshot in
+        #expect(total == ids.count)
+        progress.withLock { $0.append((loaded, Set(snapshot.map(\.id)))) }
+    }
+    #expect(Set(sessions.map(\.id)) == expected)
+    let snapshots = progress.withLock { $0 }
+    #expect(snapshots.contains { $0.0 < ids.count })
+    #expect(snapshots.allSatisfy { $0.1.isSubset(of: expected) })
+    #expect(snapshots.last?.1 == expected)
+
+    let scan = Task {
+        try await load { _, _, _ in withUnsafeCurrentTask { $0?.cancel() } }
+    }
+    await #expect(throws: CancellationError.self) { try await scan.value }
+}
 
 // MARK: - shortenPath tests
 
