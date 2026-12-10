@@ -27,7 +27,9 @@ To enable the plan in this sample, supply your application's approved Google OAu
 Desktop client. Google's approval for pi's client applies only to pi. Set both
 `PI_SWIFT_GOOGLE_AI_ULTRA_CLIENT_ID` and `PI_SWIFT_GOOGLE_AI_ULTRA_CLIENT_SECRET`
 in the environment of `pi-coding-agent`. If either value is absent or empty, the
-sample offers its usual eight OAuth accounts.
+sample offers its usual eight OAuth accounts. The sample reads the two values once and
+then removes both variables from its environment, so that the commands the agent starts
+do not get the client secret.
 
 Run `/login google-ai-ultra` and sign in with the Google account that has the plan.
 Google ends the sign-in after seven days. To sign in again, run `/login`.
