@@ -105,12 +105,17 @@ func runAuthLogin(
                         let value = try await terminal.secret("\(message)\(suffix): ", signal: signal)
                         secrets.record(value)
                         return value
+                    case .manualCode(let message, let placeholder):
+                        return try await terminal.question("\(message) (\(placeholder)): ", signal: signal)
                     case .select(let prompt):
                         return try await selectAuthMethod(prompt, terminal: terminal, signal: signal)
                     }
                 },
                 notify: { event in
                     switch event {
+                    case .authURL(let info):
+                        terminal.write(secrets.redact(authDisplayURL(info.url)))
+                        if let instructions = info.instructions { terminal.write(secrets.redact(instructions)) }
                     case .info(let message, let links):
                         terminal.write(secrets.redact(message))
                         for link in links {

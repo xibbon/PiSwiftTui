@@ -117,7 +117,7 @@ struct T1ClientIdentityTests {
         #expect(wire.count == 4)
         for request in wire {
             #expect(request.value(forHTTPHeaderField: "User-Agent") == formatUserAgent(identity: expected))
-            #expect(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("pi/1.8.0 (") == true)
+            #expect(request.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("pi/1.9.0 (") == true)
             #expect(request.value(forHTTPHeaderField: "User-Agent")?.contains("; swift;") == true)
             #expect(request.value(forHTTPHeaderField: "HTTP-Referer") == "https://pi.dev")
             #expect(request.value(forHTTPHeaderField: "X-OpenRouter-Title") == "pi")

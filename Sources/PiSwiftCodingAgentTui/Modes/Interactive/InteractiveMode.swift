@@ -5385,6 +5385,7 @@ public final class InteractiveMode {
             switch prompt {
             case .text(let message, let placeholder): return try await dialog.showPrompt(message, placeholder)
             case .secret(let message, let placeholder): return try await dialog.showPrompt(message, placeholder, secret: true)
+            case .manualCode(let message, let placeholder): return try await dialog.showPrompt(message, placeholder)
             case .select(let prompt):
                 guard let self else { throw LoginDialogError.cancelled }
                 return try await self.showAuthSelect(dialog: dialog, prompt: prompt)
@@ -5392,6 +5393,7 @@ public final class InteractiveMode {
         }, notify: { event in
             guard !dialog.signal.isCancelled else { return }
             switch event {
+            case .authURL(let info): dialog.showAuth(info.url, info.instructions)
             case .info(let message, let links): dialog.showInfo(message, links: links)
             case .progress(let message): dialog.showProgress(message)
             }
