@@ -15,7 +15,7 @@ struct AuthLogoutSubcommand: AsyncParsableCommand {
 
     mutating func run() async throws {
         markCodingAgentEnvironment()
-        let storage = AuthStorage.create(getAuthPath())
+        let storage = makeHostAuthStorage()
         let registry = ModelRegistry(storage, getAgentDir(), modelsStore: InMemoryModelsStore(), networkEnabled: false)
         let result = await runAuthLogout(providerRef: provider, registry: registry, storage: storage,
                                          output: ProcessAuthOutput())

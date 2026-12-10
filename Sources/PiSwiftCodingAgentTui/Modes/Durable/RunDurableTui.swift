@@ -267,8 +267,14 @@ public func runDurableTui(_ durable: OpenDurableResult) async -> SessionCloseRes
     await runDurableTui(durable, terminal: ProcessTerminal())
 }
 
+/// Use the same credential store when the operator reopens the session.
 @MainActor
-func runDurableTui(_ durable: OpenDurableResult, terminal: any Terminal) async -> SessionCloseResult {
+public func runDurableTui(_ durable: OpenDurableResult, authStorage: AuthStorage) async -> SessionCloseResult {
+    await runDurableTui(durable, terminal: ProcessTerminal(), authStorage: authStorage)
+}
+
+@MainActor
+func runDurableTui(_ durable: OpenDurableResult, terminal: any Terminal, authStorage: AuthStorage? = nil) async -> SessionCloseResult {
     let final = await runDurableTuiCore(view: durable.hostView, controller: durable.hostController,
         settings: durable.settings, terminal: terminal, closed: { await durable.closed },
         refresh: { try await durable.refresh() },
@@ -276,7 +282,7 @@ func runDurableTui(_ durable: OpenDurableResult, terminal: any Terminal) async -
             let snapshot = durable.hostView.hostCurrent()
             return try await openDurable(.init(cwd: snapshot.session.cwd, continueSession: true,
                                                 mode: snapshot.openMode, transcriptMode: .paged,
-                                                sessionID: snapshot.session.id))
+                                                sessionID: snapshot.session.id), authStorage: authStorage)
         })
     let current = final ?? durable
     await current.close()

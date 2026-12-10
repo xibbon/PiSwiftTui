@@ -314,7 +314,7 @@ func t3aSession(model: Model = t3aModel(), manager: SessionManager = .inMemory("
         let registry = ModelRegistry(.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
         let provider = registry.getLoginProvider("openai")
         #expect(provider?.oauth?.loginLabel == "Sign in with ChatGPT")
-        // Upstream v1.0.0: the method menu uses loginLabel; selectors and dialogs use the provider name.
+        // A directly constructed dialog falls back to the provider name when no title is supplied.
         let dialog = LoginDialogComponent(tui: TUI(terminal: ToolTestTerminal()), providerId: "openai", providerName: "OpenAI", onComplete: { _, _ in })
         #expect(toolTestText(dialog).contains("Login to OpenAI"))
         let selector = OAuthSelectorComponent(mode: .login,

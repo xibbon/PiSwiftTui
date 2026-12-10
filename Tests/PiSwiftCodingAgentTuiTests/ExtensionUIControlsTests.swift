@@ -197,6 +197,56 @@ private struct PT1EventFailure: LocalizedError {
         #expect(mode.chatContainer.render(width: 160).joined().contains(replacement.message))
     }
 
+    @Test func keybindingsWarningFollowsDiagnosticsAndClearsOnReload() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("keybindings.json")
+        try Data("[]".utf8).write(to: file)
+        let settings = ResourceDiagnostic(type: "warning", message: "Invalid settings file /tmp/settings.json: malformed JSON")
+        let session = diagnosticControlsSession(.inMemory("/tmp"), diagnostics: [settings])
+        let runtime = AgentSessionRuntime(agentDir: directory.path, factory: { args in
+            diagnosticControlsSession(args.sessionManager, diagnostics: [])
+        }, initialSession: session)
+        defer { runtime.dispose() }
+        let tui = TUI(terminal: ControlsTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let mode = InteractiveMode(session: session, tui: tui, editor: editor, runtime: runtime)
+        let expected = "Warning: Invalid keybindings file \(file.path): expected a JSON object"
+        func rows() -> [String] {
+            mode.chatContainer.render(width: 300).map { stripTerminalSequences($0).trimmingCharacters(in: .whitespaces) }
+        }
+        mode.renderStartupDiagnostics(keybindingsError: KeybindingsManager.load(agentDir: directory.path).getLoadError())
+        #expect(rows().filter { !$0.isEmpty } == ["Warning: " + settings.message, expected])
+
+        await mode.handleReloadCommand()
+        let reload = rows()
+        #expect(reload.filter { $0 == expected }.count == 1)
+        let warningIndex = try #require(reload.firstIndex(of: expected))
+        let statusIndex = try #require(reload.firstIndex { $0.hasPrefix("Reloaded ") })
+        #expect(warningIndex < statusIndex)
+
+        try Data("{}".utf8).write(to: file)
+        await mode.handleReloadCommand()
+        #expect(!rows().contains(expected))
+    }
+
+    @Test func mcpNotificationKeepsIndentedProblemLines() async throws {
+        let host = ControlsHost()
+        defer { host.close() }
+        await host.mode.initializeHooksAndCustomTools()
+        let problem = "  docs: vector only reachable from codemode (parameter names providers reject)"
+        host.runner.getUIContext().notify("MCP servers need attention:\n\(problem)\nRun /mcp to fix.", .warning)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !host.transcript.contains("Run /mcp to fix.") && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        let rows = stripTerminalSequences(host.transcript).components(separatedBy: "\n")
+        let first = try #require(rows.firstIndex { $0.hasPrefix(" Warning: MCP servers need attention:") })
+        let lines = rows.dropFirst(first).prefix(3).map { $0.replacingOccurrences(of: " +$", with: "", options: .regularExpression) }
+        #expect(lines == [" Warning: MCP servers need attention:", " " + problem, " Run /mcp to fix."])
+    }
+
     @Test("reports unmatched enabledModels patterns once at startup, not again on new_session")
     func repeatedModelScopeWarningAppearsOnce() async throws {
         let warning = ResourceDiagnostic(type: "warning",

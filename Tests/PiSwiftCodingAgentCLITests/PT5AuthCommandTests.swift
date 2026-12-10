@@ -472,3 +472,98 @@ private final class PT5FailingAuthBackend: AuthStorageBackend {
         Issue.record("Unexpected prompt error: \(error)")
     }
 }
+
+@Test("reports the sign-in with the provider's own text")
+@MainActor func cliAccountLoginEventsAndSuccessText() async {
+    let url = "https://example.test/authorize"
+    let redirect = "http://127.0.0.1:12345/callback"
+    let notice = "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses."
+    let terms = "https://ai.google.dev/gemini-api/terms#unpaid-services"
+    let prompt = "Continue with Google in your browser. If the browser is on another machine, paste the final URL from its address bar here:"
+    for browser in [true, false] {
+        let storage = AuthStorage.inMemory()
+        let terminal = ScriptedLoginTerminal(["the-code"])
+        let oauth = OAuthProviderInfo(id: .googleAIUltra, name: "Login Test", available: true, signedInLabel: "Login Test plan connected")
+        let provider = LoginProviderInfo(id: oauth.id.rawValue, name: oauth.name, oauth: oauth)
+        let status = await runAuthLogin(providerRef: "Login Test", apiKey: false, noBrowser: !browser,
+            registry: testAuthRegistry(storage), storage: storage, terminal: terminal, authPath: "/test/auth.json",
+            loginProviders: [provider], accountLogin: { store, id, callbacks in
+                #expect(id == .googleAIUltra)
+                callbacks.onAuth(OAuthAuthInfo(url: url))
+                #expect(terminal.lines == ["Open this URL to sign in:\n  \(url)"])
+                #expect(terminal.opened == (browser ? [url] : []))
+                callbacks.onInfo?(notice, [AuthInfoLink(url: terms, label: "Unpaid Services terms")])
+                #expect(terminal.lines.suffix(2) == [notice, "  Unpaid Services terms: \(terms)"])
+                let answer = try await callbacks.onPrompt(OAuthPrompt(message: prompt, placeholder: redirect))
+                #expect(answer == "the-code")
+                #expect(terminal.questions == ["\(prompt) (\(redirect)): "])
+                callbacks.onProgress?("Finishing sign-in...")
+                store.set(id.rawValue, credential: .oauth(OAuthCredential(access: "test", refresh: "test", expires: 9e15)))
+            })
+        #expect(status == 0)
+        #expect(terminal.errors.isEmpty)
+        #expect(terminal.lines.suffix(2) == ["Finishing sign-in...", "Login Test plan connected. Credentials saved to /test/auth.json"])
+    }
+}
+
+@Test @MainActor func cliOAuthSuccessPreservesEmptyLabelAndFallsBackForNil() async {
+    for label: String? in [nil, ""] {
+        let storage = AuthStorage.inMemory()
+        let terminal = ScriptedLoginTerminal()
+        let oauth = OAuthProviderInfo(id: .googleAIUltra, name: "Login Test", available: true, signedInLabel: label)
+        let provider = LoginProviderInfo(id: oauth.id.rawValue, name: oauth.name, oauth: oauth)
+        let status = await runAuthLogin(providerRef: provider.id, apiKey: false, noBrowser: true,
+            registry: testAuthRegistry(storage), storage: storage, terminal: terminal, authPath: "/test/auth.json",
+            loginProviders: [provider], accountLogin: { store, id, _ in
+                store.set(id.rawValue, credential: .oauth(OAuthCredential(access: "test", refresh: "test", expires: 9e15)))
+            })
+        #expect(status == 0)
+        #expect(terminal.lines.first == "\(label ?? "Logged in to Login Test"). Credentials saved to /test/auth.json")
+    }
+}
+
+@Test @MainActor func cliSynchronizationErrorUsesAccountLabelForEitherMethod() async {
+    let storage = AuthStorage.inMemory()
+    let registry = testAuthRegistry(storage)
+    let oauth = OAuthProviderInfo(id: .openAI, name: "Login Test", available: true, signedInLabel: "Login Test plan connected")
+    let provider = LoginProviderInfo(id: "openai", name: oauth.name, apiKey: registry.getLoginProvider("openai")?.apiKey, oauth: oauth)
+    let syncError = CredentialSynchronizationError(providerId: provider.id, operation: .login, credential: nil, cause: PT5AuthTestError.snapshot)
+    for apiKey in [false, true] {
+        let terminal = ScriptedLoginTerminal()
+        let status = await runAuthLogin(providerRef: provider.id, apiKey: apiKey, noBrowser: false,
+            registry: registry, storage: storage, terminal: terminal,
+            apiKeyLogin: { _, _ in throw syncError }, loginProviders: [provider], accountLogin: { _, _, _ in throw syncError })
+        #expect(status == 1)
+        #expect(terminal.errors == ["Login Test plan connected, but local model state could not be synchronized: \(syncError.localizedDescription)"])
+        #expect(terminal.lines.isEmpty)
+    }
+}
+
+@Test @MainActor func cliCallbackCompletionCancelsActiveTerminalRead() async throws {
+    var input: [Int32] = [0, 0]
+    var output: [Int32] = [0, 0]
+    try #require(pipe(&input) == 0)
+    defer { close(input[0]); close(input[1]) }
+    try #require(pipe(&output) == 0)
+    defer { close(output[0]); close(output[1]) }
+    let terminal = ProcessLoginTerminal(inputFD: input[0], outputFD: output[1])
+    let token = CancellationToken()
+    let callbacks = makeCLIAuthCallbacks(provider: LoginProviderInfo(id: "google-ai-ultra", name: "Login Test"),
+                                         browser: false, terminal: terminal, signal: token)
+    let pending = Task { try await callbacks.onPrompt(OAuthPrompt(message: "Paste final URL", placeholder: "http://127.0.0.1:12345")) }
+    defer { pending.cancel() }
+    var outputPoll = pollfd(fd: output[0], events: Int16(POLLIN), revents: 0)
+    for _ in 0..<1000 {
+        if Darwin.poll(&outputPoll, 1, 0) == 1 { break }
+        try await Task.sleep(for: .milliseconds(1))
+    }
+    try #require(outputPoll.revents & Int16(POLLIN) != 0)
+    // The browser completed while the input pipe was open and empty.
+    pending.cancel()
+    do {
+        _ = try await pending.value
+        Issue.record("The cancelled prompt returned a value")
+    } catch is LoginPromptError {
+        #expect(!token.isCancelled)
+    }
+}

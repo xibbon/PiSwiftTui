@@ -22,6 +22,7 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
     private var inputResolver: ((String) -> Void)?
     private var inputRejecter: ((Error) -> Void)?
     private var activeInputContainer: Container?
+    private var activePromptContainer: Container?
     private var inputIsSecret = false
     private var pendingInputId: UUID?
     private var removeInputCancellationHandler: (@Sendable () -> Void)?
@@ -57,7 +58,7 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
 
         super.init()
 
-        let name = providerName ?? providerId
+        let name = providerName.flatMap { $0.isEmpty ? nil : $0 } ?? providerId
 
         addChild(DynamicBorder())
         addChild(Text(theme.fg(.accent, theme.bold(title ?? "Login to \(name)")), paddingX: 1, paddingY: 0))
@@ -69,7 +70,8 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
 
     private func rejectPendingInput() {
         let rejecter = inputRejecter
-        activeInputContainer?.clear()
+        activePromptContainer?.clear()
+        activePromptContainer = nil
         activeInputContainer = nil
         inputResolver = nil
         inputRejecter = nil
@@ -77,6 +79,7 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
         removeInputCancellationHandler?()
         removeInputCancellationHandler = nil
         rejecter?(LoginDialogError.cancelled)
+        tui.requestRender()
     }
 
     private func submitInput() {
@@ -87,6 +90,7 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
         let submitted = inputIsSecret ? String(repeating: "•", count: min(value.count, 8)) : value
         activeInputContainer?.clear()
         activeInputContainer?.addChild(Text("> \(submitted)", paddingX: 0, paddingY: 0))
+        activePromptContainer = nil
         activeInputContainer = nil
         inputResolver = nil
         inputRejecter = nil
@@ -98,8 +102,10 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
     }
 
     private func awaitInput(secret: Bool = false) async throws -> String {
-        guard !signal.isCancelled else { throw LoginDialogError.cancelled }
-        guard !Task.isCancelled else { throw LoginDialogError.cancelled }
+        guard !signal.isCancelled, !Task.isCancelled else {
+            rejectPendingInput()
+            throw LoginDialogError.cancelled
+        }
         inputIsSecret = secret
         let id = UUID()
         return try await withTaskCancellationHandler {
@@ -119,11 +125,18 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
         }
     }
 
-    private func addInput() {
+    private func beginPrompt() -> Container {
+        let prompt = Container()
+        activePromptContainer = prompt
+        contentContainer.addChild(prompt)
+        return prompt
+    }
+
+    private func addInput(to prompt: Container) {
         let container = Container()
         container.addChild(input)
         activeInputContainer = container
-        contentContainer.addChild(container)
+        prompt.addChild(container)
     }
 
     private func cancel() {
@@ -213,12 +226,20 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
     }
 
     public func showManualInput(_ prompt: String) async throws -> String {
+        try await showManualInput(prompt, placeholder: nil)
+    }
+
+    func showManualInput(_ prompt: String, placeholder: String?) async throws -> String {
         deviceCodeAction = nil
         guard !signal.isCancelled, !Task.isCancelled else { throw LoginDialogError.cancelled }
-        contentContainer.addChild(Spacer(1))
-        contentContainer.addChild(Text(theme.fg(.dim, prompt), paddingX: 1, paddingY: 0))
-        addInput()
-        contentContainer.addChild(Text(theme.fg(.dim, "(Escape to cancel)"), paddingX: 1, paddingY: 0))
+        let block = beginPrompt()
+        block.addChild(Spacer(1))
+        block.addChild(Text(theme.fg(.dim, prompt), paddingX: 1, paddingY: 0))
+        if let placeholder {
+            block.addChild(Text(theme.fg(.dim, "e.g., \(placeholder)"), paddingX: 1, paddingY: 0))
+        }
+        addInput(to: block)
+        block.addChild(Text(theme.fg(.dim, "(Escape to cancel)"), paddingX: 1, paddingY: 0))
 
         input.setValue("")
         tui.requestRender()
@@ -228,14 +249,15 @@ public final class LoginDialogComponent: Container, SystemCursorAware, Focusable
 
     public func showPrompt(_ message: String, _ placeholder: String? = nil, secret: Bool = false) async throws -> String {
         deviceCodeAction = nil
-        guard !signal.isCancelled else { throw LoginDialogError.cancelled }
-        contentContainer.addChild(Spacer(1))
-        contentContainer.addChild(Text(theme.fg(.text, message), paddingX: 1, paddingY: 0))
+        guard !signal.isCancelled, !Task.isCancelled else { throw LoginDialogError.cancelled }
+        let block = beginPrompt()
+        block.addChild(Spacer(1))
+        block.addChild(Text(theme.fg(.text, message), paddingX: 1, paddingY: 0))
         if let placeholder {
-            contentContainer.addChild(Text(theme.fg(.dim, "e.g., \(placeholder)"), paddingX: 1, paddingY: 0))
+            block.addChild(Text(theme.fg(.dim, "e.g., \(placeholder)"), paddingX: 1, paddingY: 0))
         }
-        addInput()
-        contentContainer.addChild(Text(theme.fg(.dim, "(Escape to cancel, Enter to submit)"), paddingX: 1, paddingY: 0))
+        addInput(to: block)
+        block.addChild(Text(theme.fg(.dim, "(Escape to cancel, Enter to submit)"), paddingX: 1, paddingY: 0))
         // MiniTui Input has no secret display option. Q3 permits masking after Enter.
         input.setValue("")
         tui.requestRender()

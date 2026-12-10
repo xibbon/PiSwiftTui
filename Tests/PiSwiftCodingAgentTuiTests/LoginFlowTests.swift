@@ -276,3 +276,76 @@ func loginTestRegistry() -> ModelRegistry {
     }
 
 }
+
+extension LoginFlowTests {
+    @Test func ultraAccountDialogHandlesBrowserCompletionAndSelectsPlanDefault() async {
+        let storage = AuthStorage.inMemory()
+        storage.setGoogleAIUltraClient(GoogleAIUltraClient(clientId: "test-client.apps.googleusercontent.com", clientSecret: "test-secret"))
+        let (session, mode, editor) = makeMode(auth: storage)
+        defer { session.dispose() }
+        mode.loginAccount = { [unowned mode] store, provider, callbacks in
+            #expect(store === storage)
+            #expect(provider == .googleAIUltra)
+            let dialog = try #require(mode.editorContainer?.children.first as? LoginDialogComponent)
+            #expect(toolTestText(dialog).contains("Sign in with Google (AI Ultra)"))
+            dialog.authBrowserOpener = { _ in true }
+            let url = "https://example.test/authorize"
+            let notice = "Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses."
+            let terms = "https://ai.google.dev/gemini-api/terms#unpaid-services"
+            let redirect = "http://127.0.0.1:12345/oauth2callback"
+            let prompt = "Continue with Google in your browser. If the browser is on another machine, paste the final URL from its address bar here:"
+            callbacks.onAuth(OAuthAuthInfo(url: url))
+            callbacks.onInfo?(notice, [AuthInfoLink(url: terms, label: "Unpaid Services terms")])
+            let paste = Task { try await callbacks.onPrompt(OAuthPrompt(message: prompt, placeholder: redirect)) }
+            defer { paste.cancel() }
+            try #require(await waitFor(mode, text: redirect))
+            let before = toolTestText(dialog, width: 400)
+            let positions = [url, notice, "Unpaid Services terms: \(terms)", prompt, redirect].compactMap { before.range(of: $0)?.lowerBound }
+            #expect(positions.count == 5)
+            #expect(positions == positions.sorted())
+            paste.cancel()
+            do {
+                _ = try await paste.value
+                Issue.record("Cancelled paste returned a value")
+            } catch {
+                #expect(error.localizedDescription == "Login cancelled")
+            }
+            callbacks.onProgress?("Finishing sign-in...")
+            let after = toolTestText(dialog, width: 400)
+            #expect(after.contains("Finishing sign-in..."))
+            #expect(!after.contains(redirect))
+            #expect(!dialog.signal.isCancelled)
+            store.set(provider.rawValue, credential: .oauth(OAuthCredential(access: "test", refresh: "test", expires: 9e15)))
+        }
+        await mode.handleLoginCommand("google-ai-ultra")
+        #expect(mode.editorContainer?.children.first === editor)
+        #expect(session.agent.state.model.provider == "google-ai-ultra")
+        #expect(session.agent.state.model.id == "gemini-4-hydrogen")
+        let chat = toolTestText(mode.chatContainer, width: 400)
+        #expect(chat.contains("Google AI Ultra plan connected. Selected gemini-4-hydrogen. Credentials saved to \(getAuthPath())"))
+        #expect(!chat.contains("Refreshing model catalog…"))
+    }
+
+    @Test func chatGPTAccountTitleReachesTheMountedDialog() async throws {
+        let (session, mode, _) = makeMode()
+        defer { session.dispose() }
+        let option = try #require(getLoginProviderOptions(session.modelRegistry, authType: .oauth).first { $0.id == "openai" })
+        mode.loginAccount = { [unowned mode] _, _, _ in
+            #expect(screen(mode).contains("Sign in with ChatGPT"))
+            throw LoginDialogError.cancelled
+        }
+        await mode.startProviderLogin(option)
+    }
+
+    @Test func interactiveSynchronizationErrorKeepsProviderName() async {
+        let storage = AuthStorage.inMemory()
+        storage.setGoogleAIUltraClient(GoogleAIUltraClient(clientId: "test-client.apps.googleusercontent.com", clientSecret: "test-secret"))
+        let (session, mode, _) = makeMode(auth: storage)
+        defer { session.dispose() }
+        let syncError = CredentialSynchronizationError(providerId: "google-ai-ultra", operation: .login, credential: nil, cause: CancellationError())
+        mode.loginAccount = { _, _, _ in throw syncError }
+        await mode.handleLoginCommand("google-ai-ultra")
+        let chat = toolTestText(mode.chatContainer, width: 400)
+        #expect(chat.contains("Logged in to Google AI Ultra plan, but local model state could not be synchronized: \(syncError.localizedDescription)"))
+    }
+}

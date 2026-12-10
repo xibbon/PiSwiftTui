@@ -35,6 +35,7 @@ let package = Package(
                 .product(name: "PiSwiftAgent", package: "PiSwift"),
                 .product(name: "PiSwiftCodingAgent", package: "PiSwift"),
                 .product(name: "PiSwiftSyntaxHighlight", package: "PiSwift"),
+                .product(name: "PiSwiftSchema", package: "PiSwift"),
                 .product(name: "MiniTui", package: "MiniTui"),
             ],
             swiftSettings: strictConcurrencySettings

@@ -26,7 +26,7 @@ struct AuthLoginSubcommand: AsyncParsableCommand {
         let agentDir = getAgentDir()
         let settings = SettingsManager.create(FileManager.default.currentDirectoryPath, agentDir,
                                               projectTrusted: false)
-        let storage = AuthStorage.create(getAuthPath())
+        let storage = makeHostAuthStorage()
         let registry = ModelRegistry(storage, agentDir,
                                      modelsStore: FileModelsStore((agentDir as NSString).appendingPathComponent("models-store.json")),
                                      networkEnabled: !offline && !CLIOptions.isOfflineEnvironmentEnabled())
@@ -49,7 +49,10 @@ func runAuthLogin(
     localRefresh: (@Sendable () async -> ModelsRefreshResult)? = nil,
     catalogRefresh: (@Sendable (ModelsRefreshOptions) async -> ModelsRefreshResult)? = nil,
     apiKeyLogin: (@MainActor @Sendable (String, ProviderAuthInteraction) async throws -> Void)? = nil,
-    loginProviders: [LoginProviderInfo]? = nil
+    loginProviders: [LoginProviderInfo]? = nil,
+    accountLogin: @MainActor (AuthStorage, OAuthProvider, OAuthLoginCallbacks) async throws -> Void = {
+        try await $0.login($1, callbacks: $2)
+    }
 ) async -> Int32 {
     let usage = "pi auth login <provider> [--api-key] [--no-browser]"
     guard let providerRef, !providerRef.isEmpty else {
@@ -73,8 +76,8 @@ func runAuthLogin(
     }
 
     let hasApiKeyLogin = provider.apiKey?.login != nil
-    let accountLogin = !apiKey && provider.oauth != nil
-    if !accountLogin && !hasApiKeyLogin {
+    let useAccount = !apiKey && provider.oauth != nil
+    if !useAccount && !hasApiKeyLogin {
         if apiKey && provider.oauth != nil {
             terminal.error("\(provider.name) has no API key login. Omit --api-key to sign in.")
         } else {
@@ -83,15 +86,16 @@ func runAuthLogin(
         return 1
     }
 
+    let signedInLabel = provider.oauth?.signedInLabel ?? "Logged in to \(provider.name)"
     let secrets = AuthPromptSecrets()
     do {
-        if accountLogin {
+        if useAccount {
             guard let oauth = provider.oauth?.id else { return 1 }
             let callbacks = makeCLIAuthCallbacks(
                 provider: provider, browser: !noBrowser, terminal: terminal, signal: signal,
                 getDeviceId: getDeviceId
             )
-            try await storage.login(oauth, callbacks: callbacks)
+            try await accountLogin(storage, oauth, callbacks)
         } else {
             let interaction = ProviderAuthInteraction(
                 prompt: { prompt in
@@ -131,7 +135,7 @@ func runAuthLogin(
         }
     } catch {
         if error is CredentialSynchronizationError {
-            terminal.error("Logged in to \(provider.name), but local model state could not be synchronized: \(secrets.redact(error.localizedDescription))")
+            terminal.error("\(signedInLabel), but local model state could not be synchronized: \(secrets.redact(error.localizedDescription))")
         } else if signal.isCancelled || error is LoginPromptError || error is CancellationError || error is OAuthError && error.localizedDescription == "Login cancelled" {
             terminal.error("Login cancelled.")
         } else {
@@ -148,10 +152,10 @@ func runAuthLogin(
     if let localRefresh { localResult = await localRefresh() }
     else { localResult = await registry.refresh(ModelsRefreshOptions(allowNetwork: false)) }
     if let failure = localResult.errors[provider.id] {
-        terminal.error("Logged in to \(provider.name), but local model state could not be synchronized: \(secrets.redact(failure.localizedDescription))")
+        terminal.error("\(signedInLabel), but local model state could not be synchronized: \(secrets.redact(failure.localizedDescription))")
         return 1
     }
-    terminal.write("\(accountLogin ? "Logged in to \(provider.name)" : "Saved API key for \(provider.name)"). Credentials saved to \(authPath)")
+    terminal.write("\(useAccount ? signedInLabel : "Saved API key for \(provider.name)"). Credentials saved to \(authPath)")
 
     let refreshToken = CancellationToken()
     let timeout = Task {
@@ -270,6 +274,13 @@ func makeCLIAuthCallbacks(
                 OAuthSelectPrompt(message: prompt.message, options: otherOptions),
                 terminal: terminal, signal: signal
             )
+        },
+        onInfo: { message, links in
+            terminal.write(message)
+            for link in links {
+                let prefix = link.label.flatMap { $0.isEmpty ? nil : "\($0): " } ?? ""
+                terminal.write("  \(prefix)\(authDisplayURL(link.url))")
+            }
         }
     )
 }

@@ -73,7 +73,7 @@ private func runConfigSubcommand(_ cli: CLIOptions) async throws {
         settingsManager: startupSettingsManager,
         isInteractive: true
     )
-    let authStorage = AuthStorage.create(getAuthPath())
+    let authStorage = makeHostAuthStorage()
     let clientIdentityPolicy = CLIClientIdentityPolicy(startupSettingsManager)
     let modelRegistry = ModelRegistry(authStorage, agentDir, clientIdentityProvider: {
         clientIdentityPolicy.identity()
@@ -267,7 +267,7 @@ struct UpdateSubcommand: AsyncParsableCommand {
         }
 
         let agentDir = getAgentDir()
-        let authStorage = AuthStorage.create(getAuthPath())
+        let authStorage = makeHostAuthStorage()
         // ModelRegistry does not perform a network refresh during initialization.
         // Its networkEnabled=false setting also disables explicit refresh calls, so
         // this command enables only the forced refresh that follows.
@@ -346,7 +346,7 @@ private struct AuthCommandContext {
 
 private func makeAuthCommandContext(provider: String?, model: String?) -> AuthCommandContext {
     let agentDir = getAgentDir()
-    let authStorage = AuthStorage.create(getAuthPath())
+    let authStorage = makeHostAuthStorage()
     let registry = ModelRegistry(
         authStorage,
         agentDir,
@@ -384,17 +384,21 @@ func runAuthCheck(
     switch resolveAuthProvider(provider: cliProvider, model: cliModel, registry: registry) {
     case .failure(let message):
         return .failure(message)
-    case .success(let provider, _):
+    case .success(let provider, let model):
         guard knownProvider(provider, registry: registry) else {
             return .failure("Unknown provider \"\(provider)\". Use --list-models to see available providers.")
         }
         guard let source = credentialSource(provider: provider, authStorage: authStorage) else {
             return .failure("Authentication is not configured for \(provider).")
         }
-        guard let credential = await authStorage.getApiKey(
-            provider,
-            minimumOAuthValidityMs: defaultOAuthMinimumValidityMs
-        ), !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let value: String?
+        if provider == KnownProvider.googleAIUltra.rawValue, let model {
+            value = await registry.credential(for: model, type: source.authType == .oauth ? .oauth : .apiKey,
+                                              minimumOAuthValidityMs: defaultOAuthMinimumValidityMs)
+        } else {
+            value = await authStorage.getApiKey(provider, minimumOAuthValidityMs: defaultOAuthMinimumValidityMs)
+        }
+        guard let credential = value, !credential.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .failure("Authentication for \(provider) is configured but is not usable.")
         }
         if case .oauth(let oauth) = authStorage.get(provider),
@@ -558,6 +562,12 @@ private func resolveAuthProvider(
     }
     guard let model, !model.isEmpty else {
         let requested = provider ?? ""
+        let ultra = KnownProvider.googleAIUltra.rawValue
+        if requested.caseInsensitiveCompare(ultra) == .orderedSame, registry.authStorage.googleAIUltraClient != nil,
+           let id = defaultModelId(forProvider: ultra) {
+            let model = registry.find(ultra, id) ?? PiSwiftAI.getModel(provider: ultra, modelId: id)
+            return .success(ultra, model)
+        }
         let canonical = registry.getAll().first {
             $0.provider.caseInsensitiveCompare(requested) == .orderedSame
         }?.provider
@@ -581,7 +591,9 @@ private func resolveAuthProvider(
 }
 
 private func knownProvider(_ provider: String, registry: ModelRegistry) -> Bool {
-    registry.getAll().contains { $0.provider.caseInsensitiveCompare(provider) == .orderedSame }
+    if provider.caseInsensitiveCompare(KnownProvider.googleAIUltra.rawValue) == .orderedSame,
+       registry.authStorage.googleAIUltraClient != nil { return true }
+    return registry.getAll().contains { $0.provider.caseInsensitiveCompare(provider) == .orderedSame }
 }
 
 private enum AuthType {

@@ -8,6 +8,15 @@ enum ResourceType: String {
     case prompts
     case themes
 
+    var patterns: WritableKeyPath<PackageFilterSource, [String]?> {
+        switch self {
+        case .extensions: \.extensions
+        case .skills: \.skills
+        case .prompts: \.prompts
+        case .themes: \.themes
+        }
+    }
+
     var label: String {
         switch self {
         case .extensions:
@@ -52,52 +61,39 @@ func updatePackageSources(
     source: String,
     resourceType: ResourceType,
     pattern: String,
-    enabled: Bool
+    enabled: Bool?,
+    createProjectDelta: Bool = false
 ) -> [PackageSource] {
-    var updatedPackages = packages
-    guard let index = updatedPackages.firstIndex(where: { $0.source == source }) else { return updatedPackages }
-
-    let sourceValue = updatedPackages[index].source
-    var filterSource: PackageFilterSource
-    switch updatedPackages[index] {
-    case .simple:
-        filterSource = PackageFilterSource(source: sourceValue)
-    case .filtered(let value):
-        filterSource = value
+    var result = packages
+    let index: Int
+    var filter: PackageFilterSource
+    if let existing = packages.firstIndex(where: { $0.source == source }) {
+        index = existing
+        switch packages[index] {
+        case .simple: filter = PackageFilterSource(source: source)
+        case .filtered(let value): filter = value
+        }
+    } else {
+        guard createProjectDelta, enabled != nil else { return packages }
+        index = result.endIndex
+        filter = PackageFilterSource(source: source, autoload: false)
+        result.append(.filtered(filter))
     }
 
-    let current: [String]
-    switch resourceType {
-    case .extensions:
-        current = filterSource.extensions ?? []
-    case .skills:
-        current = filterSource.skills ?? []
-    case .prompts:
-        current = filterSource.prompts ?? []
-    case .themes:
-        current = filterSource.themes ?? []
+    var patterns = (filter[keyPath: resourceType.patterns] ?? []).filter { stripPatternPrefix($0) != pattern }
+    if let enabled {
+        patterns.append((enabled ? "+" : "-") + pattern)
     }
+    filter[keyPath: resourceType.patterns] = patterns.isEmpty ? nil : patterns
 
-    let updated = updateResourcePatterns(current: current, pattern: pattern, enabled: enabled)
-
-    switch resourceType {
-    case .extensions:
-        filterSource.extensions = updated.isEmpty ? nil : updated
-    case .skills:
-        filterSource.skills = updated.isEmpty ? nil : updated
-    case .prompts:
-        filterSource.prompts = updated.isEmpty ? nil : updated
-    case .themes:
-        filterSource.themes = updated.isEmpty ? nil : updated
+    if filter.extensions != nil || filter.skills != nil || filter.prompts != nil || filter.themes != nil {
+        result[index] = .filtered(filter)
+    } else if filter.autoload == false {
+        result.remove(at: index)
+    } else {
+        result[index] = .simple(source)
     }
-
-    let hasFilters = filterSource.extensions != nil
-        || filterSource.skills != nil
-        || filterSource.prompts != nil
-        || filterSource.themes != nil
-
-    updatedPackages[index] = hasFilters ? .filtered(filterSource) : .simple(sourceValue)
-    return updatedPackages
+    return result
 }
 
 private final class ResourceItem {
@@ -282,8 +278,11 @@ private func buildGroups(_ resolved: ResolvedPaths) -> [ResourceGroup] {
 private final class ConfigSelectorHeader: Component {
     var projectMode: Bool
 
-    init(projectMode: Bool) {
+    let projectModeAvailable: Bool
+
+    init(projectMode: Bool, projectModeAvailable: Bool) {
         self.projectMode = projectMode
+        self.projectModeAvailable = projectModeAvailable
     }
 
     func invalidate() {}
@@ -291,8 +290,8 @@ private final class ConfigSelectorHeader: Component {
     func render(width: Int) -> [String] {
         let title = theme.bold(projectMode ? "Project Local Resources" : "Global Resources")
         let separator = theme.fg(.muted, " · ")
-        let hint = keyHint(.tab, "switch mode") + separator
-            + rawKeyHint("space", projectMode ? "cycle inherit/+/-" : "toggle") + separator
+        let switchHint = projectModeAvailable ? keyHint(.tab, "switch mode") + separator : ""
+        let hint = switchHint + rawKeyHint("space", projectMode ? "cycle inherit/+/-" : "toggle") + separator
             + keyHint(.selectCancel, "close")
         let spacing = max(1, width - visibleWidth(title) - visibleWidth(hint))
         return [
@@ -325,7 +324,9 @@ private func relativePath(from baseDir: String, to fullPath: String) -> String {
 
 private final class ResourceList: Component, SystemCursorAware {
     var capturesViewportInput: Bool { true }
-    private var groups: [ResourceGroup]
+    private let groups: [ResourceGroup]
+    private let globalGroups: [ResourceGroup]
+    private var inheritedPackageEnabled: [String: Bool] = [:]
     private var projectMode: Bool
     private var flatItems: [FlatEntry] = []
     private var filteredItems: [FlatEntry] = []
@@ -350,8 +351,9 @@ private final class ResourceList: Component, SystemCursorAware {
         set { searchInput.usesSystemCursor = newValue }
     }
 
-    init(groups: [ResourceGroup], settingsManager: SettingsManager, cwd: String, agentDir: String, projectMode: Bool, globalPaths: ResolvedPaths?) {
+    init(groups: [ResourceGroup], settingsManager: SettingsManager, cwd: String, agentDir: String, projectMode: Bool, globalPaths: ResolvedPaths) {
         self.groups = groups
+        self.globalGroups = buildGroups(globalPaths).filter { $0.scope == "user" || $0.source == "builtin" }
         self.projectMode = projectMode
         self.settingsManager = settingsManager
         self.cwd = cwd
@@ -359,7 +361,12 @@ private final class ResourceList: Component, SystemCursorAware {
         self.searchInput = Input()
         let builtins = groups.flatMap { $0.subgroups.flatMap(\.items) }.filter { $0.metadata.source == "builtin" }
         self.builtinProject = Dictionary(uniqueKeysWithValues: builtins.map { ($0.path, $0.enabled) })
-        self.builtinGlobal = globalPaths.map { Dictionary(uniqueKeysWithValues: $0.extensions.filter { $0.metadata.source == "builtin" }.map { ($0.path, $0.enabled) }) } ?? self.builtinProject
+        self.builtinGlobal = Dictionary(uniqueKeysWithValues: globalPaths.extensions.filter { $0.metadata.source == "builtin" }.map { ($0.path, $0.enabled) })
+        for group in globalGroups where group.origin == "package" {
+            for item in group.subgroups.flatMap(\.items) {
+                inheritedPackageEnabled[item.id] = item.enabled
+            }
+        }
         buildFlatList()
         self.filteredItems = flatItems
         selectFirstItem()
@@ -367,8 +374,8 @@ private final class ResourceList: Component, SystemCursorAware {
 
     private func buildFlatList() {
         flatItems = []
-        for group in groups where group.source == "builtin"
-            || (projectMode ? group.scope == "project" : group.scope == "user") {
+        for group in projectMode ? groups : globalGroups where group.source == "builtin"
+            || group.origin == "package" || group.scope == (projectMode ? "project" : "user") {
             flatItems.append(.group(group))
             for subgroup in group.subgroups {
                 flatItems.append(.subgroup(subgroup))
@@ -475,9 +482,28 @@ private final class ResourceList: Component, SystemCursorAware {
                 lines.append(truncateToWidth("    \(subgroupLine)", maxWidth: width, ellipsis: ""))
             case .item(let item):
                 let cursor = isSelected ? "> " : "  "
-                let checkbox = item.enabled ? theme.fg(.success, "[x]") : theme.fg(.dim, "[ ]")
+                let checkbox: String
+                var suffix = ""
+                if projectMode, item.metadata.origin == "package" {
+                    switch projectPackageState(item) {
+                    case true:
+                        checkbox = theme.fg(.success, "[+]")
+                        suffix = theme.fg(.muted, "  project load")
+                    case false:
+                        checkbox = theme.fg(.warning, "[-]")
+                        suffix = theme.fg(.muted, "  project unload")
+                    case nil:
+                        let enabled = item.metadata.scope == "user" ? inheritedEnabled(item) : item.enabled
+                        checkbox = theme.fg(.dim, enabled ? "[x]" : "[ ]")
+                        if inheritedPackageEnabled[item.id] != nil {
+                            suffix = theme.fg(.dim, "  inherited global")
+                        }
+                    }
+                } else {
+                    checkbox = item.enabled ? theme.fg(.success, "[x]") : theme.fg(.dim, "[ ]")
+                }
                 let name = isSelected ? theme.bold(item.displayName) : item.displayName
-                lines.append(truncateToWidth("\(cursor)    \(checkbox) \(name)", maxWidth: width, ellipsis: "..."))
+                lines.append(truncateToWidth("\(cursor)    \(checkbox) \(name)\(suffix)", maxWidth: width, ellipsis: "..."))
             }
         }
 
@@ -553,9 +579,23 @@ private final class ResourceList: Component, SystemCursorAware {
                 onToggle?(item, item.enabled)
                 return
             }
+            if projectMode, item.metadata.origin == "package" {
+                let inherited = inheritedEnabled(item)
+                let next: Bool?
+                switch projectPackageState(item) {
+                case nil: next = !inherited
+                case false: next = inherited ? true : nil
+                case true: next = inherited ? nil : false
+                }
+                setProjectPackageState(item, enabled: next)
+                item.enabled = next ?? inherited
+                onToggle?(item, item.enabled)
+                return
+            }
             let newEnabled = !item.enabled
             toggleResource(item, enabled: newEnabled)
             item.enabled = newEnabled
+            if item.metadata.origin == "package" { inheritedPackageEnabled[item.id] = newEnabled }
             if item.metadata.source == "builtin" {
                 builtinGlobal[item.path] = newEnabled
                 if !(settingsManager.getProjectSettings().extensions ?? []).contains(where: { stripPatternPrefix($0) == item.path }) {
@@ -655,26 +695,58 @@ private final class ResourceList: Component, SystemCursorAware {
     }
 
     private func togglePackageResource(_ item: ResourceItem, enabled: Bool) {
-        let scope = item.metadata.scope == "project" ? "project" : "user"
-        let settings = scope == "project"
-            ? settingsManager.getProjectSettings()
-            : settingsManager.getGlobalSettings()
+        let packages = settingsManager.getGlobalSettings().packages ?? []
+        settingsManager.setPackages(updatePackageSources(packages: packages, source: item.metadata.source,
+            resourceType: item.resourceType, pattern: getPackageResourcePattern(item), enabled: enabled))
+    }
 
-        let packages = settings.packages ?? []
-        let pattern = getPackageResourcePattern(item)
-        let updatedPackages = updatePackageSources(
-            packages: packages,
-            source: item.metadata.source,
-            resourceType: item.resourceType,
-            pattern: pattern,
-            enabled: enabled
-        )
+    private func inheritedEnabled(_ item: ResourceItem) -> Bool {
+        inheritedPackageEnabled[item.id] ?? (item.metadata.scope == "user" ? item.enabled : true)
+    }
 
-        if scope == "project" {
-            settingsManager.setProjectPackages(updatedPackages)
-        } else {
-            settingsManager.setPackages(updatedPackages)
+    private func localPackagePath(_ source: String, scope: String) -> String? {
+        let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let remotePrefixes = ["npm:", "git:", "github:", "http:", "https:", "ssh:", "builtin:"]
+        guard !remotePrefixes.contains(where: { value.hasPrefix($0) }) else { return nil }
+        if value.hasPrefix("file:"), let url = URL(string: value), url.isFileURL {
+            return url.standardizedFileURL.path
         }
+        let path = (value as NSString).expandingTildeInPath
+        let base = URL(fileURLWithPath: getTopLevelBaseDir(scope), isDirectory: true)
+        return URL(fileURLWithPath: path, relativeTo: base).standardizedFileURL.path
+    }
+
+    private func projectPackage(_ item: ResourceItem) -> PackageSource? {
+        let source = item.metadata.source
+        let path = localPackagePath(source, scope: item.metadata.scope)
+        return settingsManager.getProjectSettings().packages?.first { package in
+            package.source == source || (path != nil && path == localPackagePath(package.source, scope: "project"))
+        }
+    }
+
+    private func projectPackageState(_ item: ResourceItem) -> Bool? {
+        guard case .filtered(let filter) = projectPackage(item),
+              let patterns = filter[keyPath: item.resourceType.patterns] else { return nil }
+        if patterns.isEmpty { return filter.autoload == false ? nil : false }
+        let pattern = getPackageResourcePattern(item)
+        guard let last = patterns.last(where: { stripPatternPrefix($0) == pattern }) else { return nil }
+        return !(last.hasPrefix("-") || last.hasPrefix("!"))
+    }
+
+    private func setProjectPackageState(_ item: ResourceItem, enabled: Bool?) {
+        let source: String
+        if let package = projectPackage(item) {
+            source = package.source
+        } else if let path = localPackagePath(item.metadata.source, scope: item.metadata.scope) {
+            let relative = relativePath(from: getTopLevelBaseDir("project"), to: path)
+            source = relative.isEmpty ? "." : relative
+        } else {
+            source = item.metadata.source
+        }
+        let packages = settingsManager.getProjectSettings().packages ?? []
+        settingsManager.setProjectPackages(updatePackageSources(packages: packages, source: source,
+            resourceType: item.resourceType, pattern: getPackageResourcePattern(item), enabled: enabled,
+            createProjectDelta: true))
     }
 
     private func getTopLevelBaseDir(_ scope: String) -> String {
@@ -712,12 +784,14 @@ public final class ConfigSelectorComponent: Container {
         onExit: @escaping () -> Void,
         requestRender: @escaping () -> Void,
         initialProjectMode: Bool = false,
-        globalResolvedPaths: ResolvedPaths? = nil
+        globalResolvedPaths: ResolvedPaths? = nil,
+        projectModeAvailable: Bool = true
     ) {
         let groups = buildGroups(resolvedPaths)
+        let initialProjectMode = initialProjectMode && projectModeAvailable
         self.projectMode = initialProjectMode
-        self.header = ConfigSelectorHeader(projectMode: initialProjectMode)
-        self.resourceList = ResourceList(groups: groups, settingsManager: settingsManager, cwd: cwd, agentDir: agentDir, projectMode: initialProjectMode, globalPaths: globalResolvedPaths)
+        self.header = ConfigSelectorHeader(projectMode: initialProjectMode, projectModeAvailable: projectModeAvailable)
+        self.resourceList = ResourceList(groups: groups, settingsManager: settingsManager, cwd: cwd, agentDir: agentDir, projectMode: initialProjectMode, globalPaths: globalResolvedPaths ?? resolvedPaths)
         self.resourceList.requestRender = requestRender
         super.init()
 
@@ -731,7 +805,7 @@ public final class ConfigSelectorComponent: Container {
         resourceList.onExit = onExit
         resourceList.onToggle = { _, _ in requestRender() }
         resourceList.onSwitchScope = { [weak self] in
-            guard let self else { return }
+            guard projectModeAvailable, let self else { return }
             self.projectMode.toggle()
             self.header.projectMode = self.projectMode
             self.resourceList.setProjectMode(self.projectMode)

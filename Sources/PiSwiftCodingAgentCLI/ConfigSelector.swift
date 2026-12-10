@@ -41,9 +41,9 @@ public func selectConfig(
                 continuation.resume()
             }
 
-            let globalPaths = try? await resolveBuiltinExtensionPaths(settingsManager: settingsManager,
+            let globalPaths = try? await resolveGlobalConfigPaths(settingsManager: settingsManager,
                 names: resolvedPaths.extensions.filter { $0.metadata.source == "builtin" }.map { String($0.path.dropFirst(BUILTIN_PATH_PREFIX.count)) },
-                cwd: cwd, agentDir: agentDir, projectTrusted: false)
+                cwd: cwd, agentDir: agentDir)
             let selector = ConfigSelectorComponent(
                 resolvedPaths: resolvedPaths,
                 settingsManager: settingsManager,
@@ -59,7 +59,8 @@ public func selectConfig(
                     ui.requestRender()
                 },
                 initialProjectMode: initialProjectMode,
-                globalResolvedPaths: globalPaths
+                globalResolvedPaths: globalPaths,
+                projectModeAvailable: projectTrusted
             )
 
             ui.addChild(selector)

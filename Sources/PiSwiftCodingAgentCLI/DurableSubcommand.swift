@@ -32,18 +32,21 @@ struct DurableSubcommand: AsyncParsableCommand {
     mutating func run() async throws {
         markCodingAgentEnvironment()
         time("start")
+        let storage = makeHostAuthStorage()
         let durable: OpenDurableResult
         do {
-            durable = try await openDurablePaged(continueSession: continueSession || readOnly,
-                                                 mode: readOnly ? .readOnly : .write)
+            durable = try await openDurable(.init(continueSession: continueSession || readOnly,
+                                                  mode: readOnly ? .readOnly : .write, transcriptMode: .paged),
+                                            authStorage: storage)
         } catch SessionLocationError.alreadyOpen(let directory, let cause)
                     where cause.code == .EWOULDBLOCK {
             // Open the session that holds the lock, even if a newer session now exists.
             durable = try await openDurable(.init(continueSession: true, mode: .readOnly,
                                                   transcriptMode: .paged,
-                                                  sessionID: URL(fileURLWithPath: directory).lastPathComponent))
+                                                  sessionID: URL(fileURLWithPath: directory).lastPathComponent),
+                                            authStorage: storage)
         }
         initializeStartupTheme(durable.settings, enableWatcher: true)
-        try Self.checkTerminalResult(await runDurableTui(durable))
+        try Self.checkTerminalResult(await runDurableTui(durable, authStorage: storage))
     }
 }

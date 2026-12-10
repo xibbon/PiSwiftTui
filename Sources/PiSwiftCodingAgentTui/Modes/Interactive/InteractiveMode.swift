@@ -375,6 +375,8 @@ public final class InteractiveMode {
     private var selectorCancel: (() -> Void)?
     /// Startup catalog refresh; cancelled on shutdown so it cannot outlive the session.
     private var backgroundCatalogRefreshTask: Task<Void, Never>?
+    private var packageUpdateTask: Task<Void, Never>?
+    private var offline = isOfflineEnvironmentEnabled()
     private var setToolUIContext: (HookUIContext, Bool) -> Void = { _, _ in }
     private var setToolSendMessageHandler: (@Sendable (_ handler: @escaping HookSendMessageHandler) -> Void) = { _ in }
     private var replacementBindings: @Sendable (AgentSession) -> InteractiveSessionBindings? = { _ in nil }
@@ -476,6 +478,7 @@ public final class InteractiveMode {
         fdPath: String? = nil,
         verbose: Bool = false,
         tuiMode: InteractiveTuiMode? = nil,
+        offline: Bool? = nil,
         startupDiagnostics: [ResourceDiagnostic] = [],
         initialThemeSetting: String? = nil,
         terminal: Terminal? = nil,
@@ -491,6 +494,7 @@ public final class InteractiveMode {
             tuiConfiguration: InteractiveTuiConfiguration(settingsManager: session.settingsManager, modeOverride: tuiMode)
         )
         self.tuiModeOverride = tuiMode
+        self.offline = offline ?? isOfflineEnvironmentEnabled()
         self.startupDiagnostics = startupDiagnostics
         self.initialThemeSetting = initialThemeSetting
         self.injectedTerminal = terminal
@@ -572,13 +576,14 @@ public final class InteractiveMode {
             reportInstallFailures(session.resourceLoader.getExtensions().installFailures)
         }
         announceSavedCrashIfNeeded()
-        renderStartupDiagnostics()
+        renderStartupDiagnostics(keybindingsError: keybindings.getLoadError())
         tui?.requestRender(force: true)
         await tui?.waitForRender()
         guard !isShuttingDown else {
             await waitForShutdown()
             return
         }
+        startPackageUpdateCheck()
         emitOsc133("A") // initial prompt start
 
         if let initialMessage {
@@ -619,10 +624,38 @@ public final class InteractiveMode {
         }
     }
 
+    @discardableResult
+    func startPackageUpdateCheck(
+        check: @escaping @Sendable (DefaultPackageManager) async throws -> [String] = { manager in
+            await manager.checkForAvailableUpdates().map(\.displayName)
+        }
+    ) -> Task<Void, Never>? {
+        guard let session, !offline else { return nil }
+        let manager = DefaultPackageManager(cwd: session.sessionManager.getCwd(),
+            agentDir: runtime?.agentDir ?? getAgentDir(), settingsManager: session.settingsManager,
+            projectTrusted: session.projectTrusted, offline: offline)
+        packageUpdateTask = Task { [weak self] in
+            guard let names = try? await check(manager), !names.isEmpty, !Task.isCancelled,
+                  let self, !isShuttingDown, self.session === session else { return }
+            let packages = names.map { "- \($0)" }.joined(separator: "\n")
+            chatContainer.addChild(Spacer(1))
+            chatContainer.addChild(DynamicBorder { theme.fg(.warning, $0) })
+            chatContainer.addChild(ThemedText({
+                theme.bold(theme.fg(.warning, "Package Updates Available")) + "\n"
+                    + theme.fg(.muted, "Package updates are available. Run ")
+                    + theme.fg(.accent, "pi-coding-agent package update") + "\n"
+                    + theme.fg(.muted, "Packages:") + "\n" + packages
+            }, paddingX: 1, paddingY: 0))
+            chatContainer.addChild(DynamicBorder { theme.fg(.warning, $0) })
+            ui.requestRender()
+        }
+        return packageUpdateTask
+    }
+
     private func initializeIfNeeded() async {
         guard !isInitialized, let session else { return }
 
-        keybindings = KeybindingsManager.create()
+        keybindings = KeybindingsManager.create(agentDir: runtime?.agentDir ?? getAgentDir())
 
         if tui == nil {
             applyInteractiveTerminalCapabilities(session.settingsManager)
@@ -2173,7 +2206,7 @@ public final class InteractiveMode {
         scheduleRender()
     }
 
-    func renderStartupDiagnostics() {
+    func renderStartupDiagnostics(keybindingsError: String? = nil) {
         for status in startupToolStatuses { showManagedToolStatus(status) }
         startupToolStatuses.removeAll()
         let runtimeDiagnostics = runtime?.takeUnreportedDiagnostics() ?? []
@@ -2195,6 +2228,7 @@ public final class InteractiveMode {
             }
             didShowRuntimeDiagnosticForTesting?(diagnostic)
         }
+        if let keybindingsError { showWarning(keybindingsError) }
     }
 
     private func showRuntimeDiagnostics() {
@@ -3373,6 +3407,7 @@ public final class InteractiveMode {
         footerBranchUnsubscribe = nil
         footerDataProvider?.dispose()
         footerDataProvider = nil
+        packageUpdateTask?.cancel()
         backgroundCatalogRefreshTask?.cancel()
         backgroundCatalogRefreshTask = nil
         // Consume delayed terminal capability replies while input is still in raw mode. This
@@ -3484,6 +3519,7 @@ public final class InteractiveMode {
         unsubscribeFromAgent()
         footerBranchUnsubscribe?()
         footerBranchUnsubscribe = nil
+        packageUpdateTask?.cancel()
         backgroundCatalogRefreshTask?.cancel()
         guard !isShuttingDown else { return }
         isShuttingDown = true
@@ -4466,16 +4502,17 @@ public final class InteractiveMode {
         ui.requestRender()
 
         let cwd = session.sessionManager.getCwd()
-        let agentDir = getAgentDir()
+        let agentDir = runtime?.agentDir ?? getAgentDir()
         let packageManager = DefaultPackageManager(cwd: cwd, agentDir: agentDir,
-            settingsManager: session.settingsManager, builtinExtensions: builtInExtensions.map(\.name))
+            settingsManager: session.settingsManager, projectTrusted: session.projectTrusted, offline: offline,
+            builtinExtensions: builtInExtensions.map(\.name))
 
         let resolvedPaths: ResolvedPaths
         let globalResolvedPaths: ResolvedPaths
         do {
             resolvedPaths = try await packageManager.resolve(onMissing: nil)
-            globalResolvedPaths = try await resolveBuiltinExtensionPaths(settingsManager: session.settingsManager,
-                names: builtInExtensions.map(\.name), cwd: cwd, agentDir: agentDir, projectTrusted: false)
+            globalResolvedPaths = try await resolveGlobalConfigPaths(settingsManager: session.settingsManager,
+                names: builtInExtensions.map(\.name), cwd: cwd, agentDir: agentDir)
         } catch {
             loader.dispose()
             editorContainer.clear()
@@ -4502,7 +4539,8 @@ public final class InteractiveMode {
                 requestRender: { [weak self] in
                     self?.ui.requestRender()
                 },
-                globalResolvedPaths: globalResolvedPaths
+                globalResolvedPaths: globalResolvedPaths,
+                projectModeAvailable: session.projectTrusted
             )
             return (component: selector, focus: selector.getResourceList())
         }
@@ -5325,8 +5363,8 @@ public final class InteractiveMode {
     @MainActor
     func startProviderLogin(_ option: AuthSelectorProvider, onBack: (() -> Void)? = nil) async {
         guard let session else { return }
-        if option.authType == .oauth, let provider = OAuthProvider(rawValue: option.id) {
-            await handleOAuthLogin(provider, providerName: option.name, authStorage: session.modelRegistry.authStorage, onBack: onBack)
+        if case .oauth(let method) = option.method {
+            await handleOAuthLogin(method, providerName: option.name, authStorage: session.modelRegistry.authStorage, onBack: onBack)
         } else if case .apiKey(let method) = option.method, method.login != nil {
             await showApiKeyLoginDialog(option, onBack: onBack)
         } else {
@@ -5445,7 +5483,7 @@ public final class InteractiveMode {
             try await synchronizeProviderAuthentication(option.id, operation: .login)
             await session.refreshActiveModel()
             restoreEditor()
-            completeProviderAuthentication(providerId: option.id, actionLabel: "Saved API key for \(option.name)", selectDefaultAfterLogin: needsDefaultSelection)
+            await completeProviderAuthentication(providerId: option.id, authType: .apiKey, actionLabel: "Saved API key for \(option.name)", selectDefaultAfterLogin: needsDefaultSelection)
         } catch {
             restoreEditor()
             let message = error.localizedDescription
@@ -5471,17 +5509,44 @@ public final class InteractiveMode {
     }
 
     @MainActor
-    private func completeProviderAuthentication(providerId: String, actionLabel: String, selectDefaultAfterLogin: Bool) {
-        showStatus("\(actionLabel). Credentials saved to \(getAuthPath())")
-        // Radius can offer its MCP server here and use the first catalog model as a fallback.
-        refreshProviderCatalogInBackground(providerId: providerId, actionLabel: actionLabel, selectAfterLogin: selectDefaultAfterLogin)
+    private func completeProviderAuthentication(providerId: String, authType: AuthType, actionLabel: String, selectDefaultAfterLogin: Bool) async {
+        guard let session else { return }
+        let providerModels = availableModelsForCompletion.filter { $0.provider == providerId }
+        let defaultId = defaultModelId(forProvider: providerId)
+        let saved = "\(actionLabel). Credentials saved to \(getAuthPath())"
+        let hasDefault = providerModels.contains { $0.id == defaultId }
+        let waitForDefault = selectDefaultAfterLogin && defaultId != nil && !hasDefault
+        let selectAfterKeySave = selectDefaultAfterLogin && authType == .apiKey && hasDefault
+        if waitForDefault {
+            showStatus("\(saved). Refreshing model catalog…")
+        } else if selectAfterKeySave {
+            // Confirm the key write before background model selection.
+            chatContainer.addChild(Spacer(1))
+            chatContainer.addChild(ThemedText({ theme.fg(.dim, saved) }, paddingX: 1, paddingY: 0))
+            ui.requestRender()
+        } else if selectDefaultAfterLogin {
+            await selectPostLoginModel(providerId: providerId, models: providerModels, session: session, actionLabel: actionLabel)
+        } else {
+            showStatus(saved)
+        }
+        guard self.session === session else { return }
+        refreshProviderCatalogInBackground(providerId: providerId, actionLabel: actionLabel, selectAfterLogin: waitForDefault || selectAfterKeySave)
+    }
+
+    var loginAccount: @MainActor (AuthStorage, OAuthProvider, OAuthLoginCallbacks) async throws -> Void = {
+        try await $0.login($1, callbacks: $2)
+    }
+
+    var refreshAuthCatalog: @MainActor (ModelRegistry, String) async throws -> BoundedCatalogRefreshOutcome = {
+        await runBoundedCatalogRefresh(registry: $0, providers: [$1], signal: CancellationToken())
     }
 
     @MainActor
-    private func handleOAuthLogin(_ provider: OAuthProvider, providerName: String, authStorage: AuthStorage, onBack: (() -> Void)?) async {
+    private func handleOAuthLogin(_ method: OAuthProviderInfo, providerName: String, authStorage: AuthStorage, onBack: (() -> Void)?) async {
         guard let session, let tui else { return }
         let needsDefaultSelection = !session.modelRegistry.hasConfiguredAuth(session.agent.state.model)
-        let dialog = LoginDialogComponent(tui: tui, providerId: provider.rawValue, providerName: providerName) { _, _ in }
+        let provider = method.id
+        let dialog = LoginDialogComponent(tui: tui, providerId: provider.rawValue, providerName: providerName, title: method.loginLabel) { _, _ in }
         guard let restoreEditor = mountLoginDialog(dialog) else { return }
         final class ManualInputState {
             var task: Task<String, Error>?
@@ -5516,7 +5581,10 @@ public final class InteractiveMode {
                 }
             },
             onPrompt: { prompt in
-                try await dialog.showPrompt(prompt.message, prompt.placeholder)
+                if provider == .googleAIUltra {
+                    return try await dialog.showManualInput(prompt.message, placeholder: prompt.placeholder)
+                }
+                return try await dialog.showPrompt(prompt.message, prompt.placeholder)
             },
             onDeviceCode: { info in
                 guard !dialog.signal.isCancelled else { return }
@@ -5533,6 +5601,10 @@ public final class InteractiveMode {
             onSelect: { [weak self] prompt in
                 guard let self else { throw LoginDialogError.cancelled }
                 return try await self.showAuthSelect(dialog: dialog, prompt: prompt)
+            },
+            onInfo: { message, links in
+                guard !dialog.signal.isCancelled else { return }
+                dialog.showInfo(message, links: links)
             }
         )
 
@@ -5540,7 +5612,7 @@ public final class InteractiveMode {
             programStatus.setBlocked(source: "login", status: BlockedStatus(kind: .auth, message: "Log in to \(providerName)"))
             do {
                 defer { programStatus.setBlocked(source: "login", status: nil) }
-                try await authStorage.login(provider, callbacks: callbacks)
+                try await loginAccount(authStorage, provider, callbacks)
             }
             // Local credential consistency first — this must be synchronous so the session picks
             // up the new credential immediately.
@@ -5548,7 +5620,7 @@ public final class InteractiveMode {
             await session.refreshActiveModel()
             restoreEditor()
             manualInputState.task?.cancel()
-            completeProviderAuthentication(providerId: provider.rawValue, actionLabel: "Logged in to \(providerName)", selectDefaultAfterLogin: needsDefaultSelection)
+            await completeProviderAuthentication(providerId: provider.rawValue, authType: .oauth, actionLabel: method.signedInLabel ?? "Logged in to \(providerName)", selectDefaultAfterLogin: needsDefaultSelection)
             // Radius can offer its MCP server after OAuth success.
         } catch {
             manualInputState.task?.cancel()
@@ -5571,38 +5643,28 @@ public final class InteractiveMode {
         let modelAtStart = session.agent.state.model
         let selectionRevision = modelSelectionRevision
         Task { @MainActor [weak self] in
-            let outcome = await runBoundedCatalogRefresh(
-                registry: session.modelRegistry,
-                providers: [providerId],
-                signal: CancellationToken()
-            )
             guard let self, self.session === session else { return }
+            let outcome: BoundedCatalogRefreshOutcome
+            do {
+                outcome = try await self.refreshAuthCatalog(session.modelRegistry, providerId)
+            } catch {
+                guard self.session === session else { return }
+                self.showWarning("\(actionLabel), but its model catalog could not be refreshed: \(error.localizedDescription)")
+                return
+            }
+            guard self.session === session else { return }
             if let warning = CatalogRefreshStatus.authMessage(outcome, actionLabel: actionLabel) {
                 self.showWarning(warning)
             }
             let availableModels = await self.refreshAvailableModels(session)
             guard self.session === session else { return }
-            if selectAfterLogin,
-               self.canApplyPostLoginSelection(session, previousModel: modelAtStart, revision: selectionRevision) {
-                let available = availableModels.filter { $0.provider == providerId }
-                if let model = await selectDefaultModel(available: available, registry: session.modelRegistry) {
-                    guard self.canApplyPostLoginSelection(session, previousModel: modelAtStart, revision: selectionRevision) else { return }
-                    await self.applyPostLoginDefaultModel(model, session: session, actionLabel: actionLabel)
-                } else if self.canApplyPostLoginSelection(session, previousModel: modelAtStart, revision: selectionRevision) {
-                    let detail: String
-                    // Upstream v1.4.0 interactive-mode.ts checks the provider default first.
-                    switch defaultModelId(forProvider: providerId) {
-                    case nil:
-                        detail = "no default model is configured for provider \"\(providerId)\""
-                    case .some(_) where available.isEmpty:
-                        detail = "no models are available for that provider"
-                    case .some(let id):
-                        detail = "its default model \"\(id)\" is not available"
-                    }
-                    self.showError("\(actionLabel), but \(detail). Use /model to select a model.")
+            if self.canApplyPostLoginSelection(session, previousModel: modelAtStart, revision: selectionRevision) {
+                if selectAfterLogin {
+                    let available = availableModels.filter { $0.provider == providerId }
+                    await self.selectPostLoginModel(providerId: providerId, models: available, session: session, actionLabel: actionLabel)
+                } else {
+                    await session.refreshActiveModel()
                 }
-            } else {
-                await session.refreshActiveModel()
             }
             self.footer?.invalidate()
             self.ui.requestRender()
@@ -5610,11 +5672,29 @@ public final class InteractiveMode {
     }
 
     @MainActor
+    private func selectPostLoginModel(providerId: String, models: [Model], session: AgentSession, actionLabel: String) async {
+        let detail: String
+        if let id = defaultModelId(forProvider: providerId) {
+            if let model = models.first(where: { $0.id == id }) {
+                await applyPostLoginDefaultModel(model, session: session, actionLabel: actionLabel)
+                return
+            }
+            detail = models.isEmpty ? "no models are available for that provider" : "its default model \"\(id)\" is not available"
+        } else {
+            detail = "no default model is configured for provider \"\(providerId)\""
+        }
+        showStatus("\(actionLabel). Credentials saved to \(getAuthPath())")
+        showError("\(actionLabel), but \(detail). Use /model to select a model.")
+    }
+
+    @MainActor
     func applyPostLoginDefaultModel(_ model: Model, session: AgentSession, actionLabel: String) async {
         do {
             try await session.setModel(model, options: ModelMutationOptions(persist: true))
             updateEditorBorderColor()
+            showStatus("\(actionLabel). Selected \(model.id). Credentials saved to \(getAuthPath())")
         } catch {
+            showStatus("\(actionLabel). Credentials saved to \(getAuthPath())")
             showError("\(actionLabel), but selecting its default model failed: \(error.localizedDescription). Use /model to select a model.")
         }
     }
@@ -6059,7 +6139,7 @@ public final class InteractiveMode {
         setWorkingIndicator(nil)
         setHiddenThinkingLabel(nil)
         autocompleteProviderWrappers.removeAll()
-        keybindings = KeybindingsManager.create()
+        keybindings = KeybindingsManager.create(agentDir: runtime?.agentDir ?? getAgentDir())
         skills = session.resourceLoader.getSkills().skills
         setRegisteredThemes(session.resourceLoader.getThemes().themes)
         refreshStartupHeader()
@@ -6094,9 +6174,10 @@ public final class InteractiveMode {
         } else {
             extSummary = ", \(extDelta) extension\(extDelta == -1 ? "" : "s")"
         }
-        showStatus("Reloaded skills, prompts, themes, keybindings\(extSummary)")
         reportInstallFailures(session.resourceLoader.getExtensions().installFailures)
         showRuntimeDiagnostics()
+        if let error = keybindings.getLoadError() { showWarning(error) }
+        showStatus("Reloaded skills, prompts, themes, keybindings\(extSummary)")
         await refreshAvailableModels(session)
     }
 

@@ -166,6 +166,43 @@ struct T1KeybindingTests {
         }
     }
 
+    @Test("reports a parse error in keybindings.json and falls back to defaults")
+    func keybindingsLoadErrorTracksFile() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("keybindings.json")
+        func load() -> KeybindingsManager { .load(agentDir: directory.path) }
+        let prefix = "Invalid keybindings file \(file.path): "
+        #expect(load().getLoadError() == nil)
+
+        for invalid in [#"{"app.exit": ["ctrl+q"],}"#, #"{"app.exit": ["ctrl+q",]}"#, "{"] {
+            try Data(invalid.utf8).write(to: file)
+            let manager = load()
+            #expect(manager.getLoadError()?.hasPrefix(prefix) == true)
+            #expect(manager.getLoadError() != prefix)
+            #expect(manager.getKeys(.exit) == ["ctrl+d"])
+        }
+        try Data(("\u{feff}" + #"{"app.exit":["ctrl+q"],"extension.invalid":42}"#).utf8).write(to: file)
+        let repaired = load()
+        #expect(repaired.getLoadError() == nil)
+        #expect(repaired.getKeys(.exit) == ["ctrl+q"])
+
+        for shape in ["[]", "42", "null", "true", #""text""#] {
+            try Data(shape.utf8).write(to: file)
+            let manager = load()
+            #expect(manager.getLoadError() == prefix + "expected a JSON object")
+            #expect(manager.getKeys(.exit) == ["ctrl+d"])
+        }
+        try FileManager.default.removeItem(at: file)
+        #expect(load().getLoadError() == nil)
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        let unreadable = load()
+        #expect(unreadable.getLoadError()?.hasPrefix(prefix) == true)
+        #expect(unreadable.getLoadError() != prefix)
+        #expect(unreadable.getKeys(.exit) == ["ctrl+d"])
+    }
+
     // Upstream v1.7.0 core/keybindings.ts:240–246, 286–295.
     @Test func appKeybindingsPreferConfiguredCanonicalNames() throws {
         try withBindings([

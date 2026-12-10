@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import MiniTui
 import PiSwiftCodingAgent
+import PiSwiftSchema
 
 public typealias KeybindingsConfig = [String: [KeyId]]
 
@@ -68,9 +69,11 @@ func appKeyMatches(_ data: String, _ action: AppAction) -> Bool {
 public final class KeybindingsManager {
     private let config: KeybindingsConfig
     private let appActionToKeys: [AppAction: [KeyId]]
+    private let loadError: String?
 
-    private init(config: KeybindingsConfig) {
+    private init(config: KeybindingsConfig, loadError: String? = nil) {
         self.config = config
+        self.loadError = loadError
         self.appActionToKeys = KeybindingsManager.buildMaps(config: config)
     }
 
@@ -81,8 +84,24 @@ public final class KeybindingsManager {
     }
 
     public static func load(agentDir: String) -> KeybindingsManager {
-        let configPath = URL(fileURLWithPath: agentDir).appendingPathComponent("keybindings.json").path
-        return KeybindingsManager(config: loadFromFile(configPath))
+        let file = URL(fileURLWithPath: agentDir).appendingPathComponent("keybindings.json")
+        do {
+            let data = try Data(contentsOf: file)
+            let json = data.starts(with: [0xef, 0xbb, 0xbf]) ? data.dropFirst(3) : data
+            guard case .object(let object) = try SchemaValue.parse(json: json) else {
+                return KeybindingsManager(config: [:], loadError: "Invalid keybindings file \(file.path): expected a JSON object")
+            }
+            return KeybindingsManager(config: bindings(from: object))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return KeybindingsManager(config: [:])
+        } catch {
+            let detail = error is SchemaJSONError ? String(describing: error) : error.localizedDescription
+            return KeybindingsManager(config: [:], loadError: "Invalid keybindings file \(file.path): \(detail)")
+        }
+    }
+
+    public func getLoadError() -> String? {
+        loadError
     }
 
     public func activate() {
@@ -111,21 +130,17 @@ public final class KeybindingsManager {
         return manager
     }
 
-    private static func loadFromFile(_ path: String) -> KeybindingsConfig {
-        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
-            return [:]
-        }
-        guard let json = try? JSONSerialization.jsonObject(with: data, options: []),
-              let dict = json as? [String: Any] else {
-            return [:]
-        }
-
+    private static func bindings(from object: SchemaObject) -> KeybindingsConfig {
         var result: KeybindingsConfig = [:]
-        for (action, value) in dict where action != "$schema" {
-            if let key = value as? String, isValidFileKey(key) {
+        for (action, value) in object where action != "$schema" {
+            if case .string(let key) = value, isValidFileKey(key) {
                 result[action] = [key]
-            } else if let keys = value as? [String], keys.allSatisfy(isValidFileKey) {
-                result[action] = keys
+            } else if case .array(let entries) = value {
+                let keys = entries.compactMap { entry -> String? in
+                    guard case .string(let key) = entry, isValidFileKey(key) else { return nil }
+                    return key
+                }
+                if keys.count == entries.count { result[action] = keys }
             }
         }
         return result

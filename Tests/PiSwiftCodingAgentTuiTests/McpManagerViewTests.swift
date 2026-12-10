@@ -89,6 +89,19 @@ struct McpManagerViewTests {
         #expect(await task.value == "reconnect")
     }
 
+    @Test func exposureMenuRendersCodemodeDetail() async throws {
+        let detail = "called from codemode scripts, which find them with api()"
+        let view = McpManagerView(theme: theme, requestRender: {})
+        let model = McpMenu(title: "Exposure of docs", items: [
+            McpMenuItem(value: "codemode", label: "codemode", detail: detail),
+        ], confirmLabel: "select", cancelLabel: "back")
+        let task = Task { await view.menu(model) }
+        defer { task.cancel(); view.dispose() }
+        try await waitForMcpView { mcpViewText(view).contains(detail) }
+        view.handleInput("\r")
+        #expect(await task.value == "codemode")
+    }
+
     @Test func liveMenuKeepsUserSelectionByValueAfterReorder() async throws {
         let renders = AsyncStream<Void>.makeStream()
         let view = McpManagerView(theme: theme, requestRender: { renders.continuation.yield(()) })

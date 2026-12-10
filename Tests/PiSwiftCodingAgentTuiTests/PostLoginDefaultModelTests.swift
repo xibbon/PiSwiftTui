@@ -103,3 +103,49 @@ import Testing
         #expect(session.agent.state.model.id == "selected")
     }
 }
+
+extension PostLoginDefaultModelTests {
+    @Test func deferredLoginReportsStatusAndRefreshWarnings() async {
+        struct RefreshFailure: LocalizedError {
+            var errorDescription: String? { "catalog failed" }
+        }
+        for (index, text) in [
+            "its model catalog refresh timed out; using cached models.",
+            "its model catalog could not be refreshed; using cached models.",
+            "its model catalog could not be refreshed: catalog failed",
+        ].enumerated() {
+            let (session, mode, _) = makeMode(provider: "groq", ids: [])
+            defer { session.dispose() }
+            let status = "Saved API key for H1 Provider. Credentials saved to \(getAuthPath())"
+            mode.refreshAuthCatalog = { [unowned mode] _, _ in
+                #expect(chat(mode).contains("\(status). Refreshing model catalog…"))
+                if index == 2 { throw RefreshFailure() }
+                let result = ModelsRefreshResult(aborted: index == 0, errors: index == 1 ? ["groq": RefreshFailure()] : [:])
+                return BoundedCatalogRefreshOutcome(result: result, timedOut: index == 0)
+            }
+            await login(mode, provider: "groq", prompt: "Enter Groq API key")
+            #expect(await waitFor { chat(mode).contains("Warning: Saved API key for H1 Provider, but \(text)") })
+            if index != 2 {
+                #expect(await waitFor { chat(mode).contains("no models are available for that provider") })
+                #expect(chat(mode).split(separator: "\n").contains { $0.trimmingCharacters(in: .whitespaces) == status })
+            }
+        }
+    }
+}
+
+extension PostLoginDefaultModelTests {
+    @Test func savedKeyConfirmsWriteBeforeApplyingDefault() async {
+        let model = "openai/gpt-oss-120b"
+        let (session, mode, _) = makeMode(provider: "groq", ids: [model])
+        defer { session.dispose() }
+        let saved = "Saved API key for H1 Provider. Credentials saved to \(getAuthPath())"
+        mode.refreshAuthCatalog = { [unowned mode] _, _ in
+            #expect(chat(mode).contains(saved))
+            return BoundedCatalogRefreshOutcome(result: ModelsRefreshResult(aborted: false), timedOut: false)
+        }
+        await login(mode, provider: "groq", prompt: "Enter Groq API key")
+        let selected = "Saved API key for H1 Provider. Selected \(model). Credentials saved to \(getAuthPath())"
+        #expect(await waitFor { chat(mode).contains(selected) })
+        #expect(chat(mode).contains(saved))
+    }
+}

@@ -87,7 +87,7 @@ func handlePackageCommand(
 
     let cwd = FileManager.default.currentDirectoryPath
     let agentDir = getAgentDir()
-    let authStorage = AuthStorage.create(getAuthPath())
+    let authStorage = makeHostAuthStorage()
     let clientIdentityPolicy = CLIClientIdentityPolicy(SettingsManager.create(cwd, agentDir, projectTrusted: false))
     let modelRegistry = ModelRegistry(authStorage, agentDir, clientIdentityProvider: {
         clientIdentityPolicy.identity()

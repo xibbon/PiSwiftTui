@@ -193,3 +193,13 @@ import Testing
         #expect(output.contains("(Escape to close)"))
     }
 }
+
+extension LoginDialogFlowTests {
+    @Test func emptyProviderNameFallsBackToIdAndEmptyTitleIsExplicit() {
+        let tui = TUI(terminal: ToolTestTerminal())
+        let fallback = LoginDialogComponent(tui: tui, providerId: "sample", providerName: "", onComplete: { _, _ in })
+        #expect(lines(fallback).contains("Login to sample"))
+        let explicit = LoginDialogComponent(tui: tui, providerId: "sample", title: "", onComplete: { _, _ in })
+        #expect(!lines(explicit).contains { $0.contains("Login to") })
+    }
+}

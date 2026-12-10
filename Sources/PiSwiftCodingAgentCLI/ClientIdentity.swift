@@ -50,7 +50,10 @@ func makeCLICacheReplay(
     { model, context, options in
         let resolved = await registry.resolveModelRequest(model, signal: options.signal, env: options.env)
         guard options.signal?.isCancelled != true else { throw CancellationError() }
-        guard resolved.auth.ok || options.apiKey != nil || options.headers?.isEmpty == false else {
+        let accountOnly = model.provider == KnownProvider.googleAIUltra.rawValue &&
+            registry.authStorage.googleAIUltraClient != nil && registry.getLoginProvider(model.provider)?.apiKey == nil
+        let suppliedAuth = options.apiKey != nil || options.headers?.isEmpty == false
+        guard resolved.auth.ok || (!accountOnly && suppliedAuth) else {
             throw AgentSessionError.missingApiKey(provider: resolved.model.provider)
         }
         var request = options
@@ -84,8 +87,12 @@ func makeCLIAgentStream(
         if isAgentLoop {
             let originalMessages = agentBox.withLock { $0?.state.messages ?? [] }
                 .map { encodeAgentMessageJSON($0).serialized() }
+            var replayOptions = request
+            if model.provider == KnownProvider.googleAIUltra.rawValue, registry.authStorage.googleAIUltraClient != nil {
+                replayOptions.headers = request.headers?.filter { $0.key.caseInsensitiveCompare("Authorization") != .orderedSame }
+            }
             await cacheWarmer.start(
-                CacheWarmRequest(model: model, context: Context(messages: context.messages), options: request),
+                CacheWarmRequest(model: model, context: Context(messages: context.messages), options: replayOptions),
                 isCurrent: {
                     guard let current = agentBox.withLock({ $0?.state }),
                           current.model.provider == model.provider,

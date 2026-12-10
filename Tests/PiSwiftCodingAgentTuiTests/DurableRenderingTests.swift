@@ -632,3 +632,31 @@ extension DurableRenderingTests {
         #expect(text(tui.status).isEmpty)
     }
 }
+
+extension DurableRenderingTests {
+    @Test(arguments: [5, 10])
+    func retryDisplayWorksWithKnownAndUnknownStart(_ start: Int) {
+        let tui = makeTui()
+        defer { tui.stop() }
+        let retry: JSONValue = ["from": .number(Double(start)), "at": 10, "error": "Request failed"]
+        let run: JSONValue = ["taskId": 2, "inputs": []]
+        tui.apply(view(docs: ["pi.live": ["run": run, "generation": ["attempt": 2, "retry": retry]]]))
+        #expect(text(tui.editor).contains("Retrying (attempt 3): Request failed"))
+        tui.apply(view(docs: ["pi.live": ["run": run, "compactions": [
+            ["taskId": 3, "reason": "manual", "blocking": true, "attempt": 1, "retry": retry]
+        ]]]))
+        #expect(text(tui.editor).contains("Retrying manual compaction (attempt 2)..."))
+    }
+
+    @Test func prefixedApplicationEntryShowsUserContentAndData() throws {
+        let tui = makeTui()
+        defer { tui.stop() }
+        let input = EntryRecord(id: try EntryID(2), conversationId: rootConversationID, kind: "pi.custom",
+            model: [["role": "user", "content": "Review the report", "timestamp": 1]], data: ["ticket": 42])
+        tui.apply(view([input]))
+        let rendered = text(tui.chat)
+        for part in ["<pi.custom>", "ticket", "42", "Review the report"] {
+            #expect(rendered.contains(part))
+        }
+    }
+}

@@ -135,7 +135,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         let startupSettingsManager = SettingsManager.create(cwd, agentDir, projectTrusted: false)
         let startupSettingsDiagnostics = collectSettingsDiagnostics(startupSettingsManager)
         applyStartupTerminalSettings(startupSettingsManager)
-        let authStorage = AuthStorage.create(getAuthPath())
+        let authStorage = makeHostAuthStorage()
         let clientIdentityPolicy = CLIClientIdentityPolicy(startupSettingsManager)
         let modelRegistry = ModelRegistry(authStorage, agentDir, clientIdentityProvider: {
             clientIdentityPolicy.identity()
@@ -378,8 +378,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         }
 
         if !isInteractive, let model = initialModel {
-            let apiKey = await authStorage.getApiKey(model.provider)
-            if apiKey == nil {
+            if !(await hasStartupCredential(model, registry: modelRegistry)) {
                 reportStartupDiagnostics(deduplicateDiagnostics(initialDiagnostics))
                 fputs("No API key found for \(model.provider)\n", stderr)
                 Darwin.exit(1)
@@ -411,7 +410,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
         let rpcShutdownBridge = RpcShutdownBridge()
         let runtime = AgentSessionRuntime(agentDir: agentDir, factory: { args in
             let eventBus = createEventBus()
-            let authStorage = AuthStorage.create(getAuthPath())
+            let authStorage = makeHostAuthStorage()
             let identitySettings = SettingsManager.create(args.cwd, args.agentDir, projectTrusted: false)
             let identityPolicy = CLIClientIdentityPolicy(identitySettings)
             let registry = ModelRegistry(authStorage, args.agentDir, clientIdentityProvider: {
@@ -539,6 +538,7 @@ struct PiCodingAgentCLI: AsyncParsableCommand {
                     fdPath: nil,
                     verbose: parsed.verbose == true,
                     tuiMode: cli.parsedTuiModeOverride,
+                    offline: resolvedOffline,
                     startupDiagnostics: startupDiagnostics,
                     initialThemeSetting: cli.useTheme,
                     shutdownSession: {
@@ -1058,6 +1058,15 @@ struct InitialModelSelection {
     }
 }
 
+func hasStartupCredential(_ model: Model, registry: ModelRegistry, restoring: Bool = false) async -> Bool {
+    if model.provider == KnownProvider.googleAIUltra.rawValue {
+        let auth = await registry.getApiKeyAndHeaders(model)
+        return auth.ok && auth.hasResolvedAuth
+    }
+    if restoring { return await registry.getApiKeyForProvider(model.provider) != nil }
+    return await registry.authStorage.getApiKey(model.provider) != nil
+}
+
 func findInitialModelForSession(
     _ parsed: Args,
     _ scopedModels: [ScopedModel],
@@ -1109,7 +1118,7 @@ func findInitialModelForSession(
         var hasApiKey = false
         var isAvailable = false
         if let restored {
-            hasApiKey = await modelRegistry.getApiKeyForProvider(restored.provider) != nil
+            hasApiKey = await hasStartupCredential(restored, registry: modelRegistry, restoring: true)
             isAvailable = await modelRegistry.isAvailable(restored)
         }
         if let restored, hasApiKey, isAvailable {
