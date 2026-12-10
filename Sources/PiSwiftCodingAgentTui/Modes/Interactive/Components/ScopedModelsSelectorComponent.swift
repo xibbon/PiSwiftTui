@@ -220,11 +220,11 @@ public final class ScopedModelsSelectorComponent: Container, MouseFocusOwner, Sy
     private func refresh() {
         let query = searchInput.getValue()
         let items = buildItems()
-        if query.isEmpty {
-            filteredItems = items
-        } else {
-            filteredItems = fuzzyFilter(items, query: query) { "\($0.fullId) \($0.model?.name ?? "")" }
-        }
+        filteredItems = MiniTui.fuzzyFilter(
+            items, query: query,
+            getText: { $0.model.map(getModelSearchText) ?? $0.fullId },
+            getPenalty: { $0.model.map(getModelSearchPenalty) ?? 0 }
+        )
         selectedIndex = min(selectedIndex, max(0, filteredItems.count - 1))
         updateList()
         footerText.setText(getFooterText())
@@ -250,7 +250,7 @@ public final class ScopedModelsSelectorComponent: Container, MouseFocusOwner, Sy
             let modelText = isSelected ? theme.fg(.accent, styledId) : styledId
             let providerBadge = theme.fg(.muted, item.model.map { " [\($0.provider)]" } ?? " [unavailable]")
             let status = item.model != nil && item.enabled ? theme.fg(.accent, "✓ ") : "  "
-            listContainer.addChild(Text("\(prefix)\(status)\(modelText)\(nameText)\(providerBadge)", paddingX: 0, paddingY: 0))
+            listContainer.addChild(Text("\(prefix)\(status)\(modelText)\(nameText)\(modelLabelText(item.model))\(providerBadge)", paddingX: 0, paddingY: 0))
         }
 
         if startIndex > 0 || endIndex < filteredItems.count {

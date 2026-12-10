@@ -1191,7 +1191,9 @@ func decodeModel(_ dict: [String: Any]) -> Model? {
         contextWindow: contextWindow,
         maxTokens: maxTokens,
         headers: headers,
-        compat: compat
+        compat: compat,
+        rank: dict["rank"] as? Double,
+        label: dict["label"] as? String
     )
 }
 

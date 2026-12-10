@@ -8,11 +8,12 @@ import Testing
 
 private typealias ThinkingLevel = PiSwiftAgent.ThinkingLevel
 
-private func selectorModel(_ id: String, provider: String = "test", reasoning: Bool = true) -> Model {
-    Model(id: id, name: id, api: .openAIResponses, provider: provider,
+private func selectorModel(_ id: String, provider: String = "test", reasoning: Bool = true,
+                           rank: Double? = nil, label: String? = nil, name: String? = nil) -> Model {
+    Model(id: id, name: name ?? id, api: .openAIResponses, provider: provider,
           baseUrl: "https://example.invalid", reasoning: reasoning, input: [.text],
           cost: ModelCost(input: 0, output: 0, cacheRead: 0, cacheWrite: 0),
-          contextWindow: 128_000, maxTokens: 16_384)
+          contextWindow: 128_000, maxTokens: 16_384, rank: rank, label: label)
 }
 
 @MainActor
@@ -453,5 +454,90 @@ struct SelectorV085Tests {
         #expect(selectorText(selector).contains("→ ✓ Trust"))
         selector.handleInput("\u{001B}[B")
         #expect(selectorText(selector).contains("  ✓ Trust")); #expect(selectorText(selector).contains("→   Do not trust"))
+    }
+}
+
+extension SelectorV085Tests {
+    private var draftID: String { "z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M" }
+    private var cacheID: String { "unsloth/Qwen3.8-27B-GGUF:Q4_K_M" }
+    private var llamaID: String { "bartowski/Llama-3.2-3B-Instruct-GGUF:Q4_K_M" }
+
+    private var rankedModels: [Model] {
+        [selectorModel(draftID, rank: 3), selectorModel(cacheID, rank: 2),
+         selectorModel(llamaID, rank: 1), selectorModel("qwen3.8-27b"), selectorModel("gemma-3-12b")]
+    }
+
+    private func modelRows(_ selector: any Component, query: String) -> [String] {
+        for character in query { selector.handleInput(String(character)) }
+        return selectorText(selector, width: 160).components(separatedBy: "\n")
+            .filter { ($0.hasPrefix("→ ") || $0.hasPrefix("  ")) && $0.contains(" [") }
+            .map { String($0.dropFirst(4)).trimmingCharacters(in: .whitespaces) }
+    }
+
+    private func rankedRows(_ query: String, models: [Model]? = nil) -> [String] {
+        let selector = modelSelector(models: models ?? rankedModels, current: nil)
+        defer { selector.closeSelector() }
+        return modelRows(selector, query: query)
+    }
+
+    private func scopedRows(_ query: String, models: [Model], enabledIds: [String]) -> [String] {
+        let config = ModelsConfig(allModels: models, enabledModelIds: enabledIds, hasEnabledModelsFilter: true)
+        let selector = ScopedModelsSelectorComponent(config: config,
+            callbacks: ModelsCallbacks(onChange: { _ in }, onPersist: { _ in }, onCancel: {}))
+        return modelRows(selector, query: query)
+    }
+
+    @Test("shows model labels and finds models by them")
+    func modelPickerFindsLabel() {
+        let models = [selectorModel("qwen3.8-27b", label: "preset"),
+                      selectorModel(draftID, rank: 3, label: "hf cache · draft for qwen3.8-27b")]
+        #expect(rankedRows("draft", models: models) == ["\(draftID) · hf cache · draft for qwen3.8-27b [test]"])
+    }
+
+    @Test func modelSearchTextUsesTheTaggedFieldOrder() {
+        let model = selectorModel("engine", provider: "host", label: "Remote", name: "Display name")
+        #expect(getModelSearchText(model) == "engine host host/engine host engine Display name Remote")
+        #expect(getModelSelectorSearchText(model) == "host host/engine host engine Display name Remote")
+        let plain = selectorModel("engine", provider: "host", label: "", name: "")
+        #expect(getModelSearchText(plain) == "engine host host/engine host engine")
+    }
+
+    @Test("puts the lower rank first among similar matches")
+    func modelPickerUsesRankForSimilarMatches() {
+        #expect(rankedRows("27b") == ["qwen3.8-27b [test]", "\(cacheID) [test]", "\(draftID) [test]"])
+    }
+
+    @Test("keeps a clearly better match of a higher rank first")
+    func modelPickerKeepsStrongerMatchFirst() {
+        #expect(rankedRows("3b").first == "\(llamaID) [test]")
+    }
+
+    @Test func modelPickerKeepsInputOrderForEqualScoresAndEmptyQuery() {
+        let models = [selectorModel("model-b", rank: 2), selectorModel("model-a", rank: 2),
+                      selectorModel("model-c")]
+        #expect(rankedRows("model", models: models) == ["model-c [test]", "model-b [test]", "model-a [test]"])
+        #expect(rankedRows("", models: models) == ["model-b [test]", "model-a [test]", "model-c [test]"])
+    }
+
+    @Test func modelPickerUsesNegativeFractionalRankAcrossProviders() {
+        let models = [selectorModel("model", provider: "east"),
+                      selectorModel("model", provider: "west", rank: -0.25)]
+        #expect(rankedRows("model", models: models) == ["model [west]", "model [east]"])
+    }
+
+    @Test("shows model labels and orders search matches by rank")
+    func scopedPickerUsesRankAndShowsLabels() {
+        let models = [selectorModel(draftID, rank: 3, label: "draft", name: ""),
+                      selectorModel(cacheID, rank: 2, label: "same repo", name: "")]
+        #expect(scopedRows("qwen", models: models, enabledIds: ["test/\(draftID)", "test/\(cacheID)"]) ==
+                ["\(cacheID) · same repo [test]", "\(draftID) · draft [test]"])
+    }
+
+    @Test func scopedPickerFindsLabelAndMissingReference() {
+        let models = [selectorModel("alpha", label: "draft", name: "Friendly Name")]
+        #expect(scopedRows("draft", models: models, enabledIds: ["test/missing"]) ==
+                ["alpha (Friendly Name) · draft [test]"])
+        #expect(scopedRows("test/missing", models: models, enabledIds: ["test/missing"]) ==
+                ["test/missing [unavailable]"])
     }
 }

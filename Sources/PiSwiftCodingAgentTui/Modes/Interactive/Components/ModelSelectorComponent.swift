@@ -39,6 +39,7 @@ public final class ModelSelectorComponent: Container, MouseFocusOwner, SystemCur
         get { searchInput.focused }
         set { searchInput.focused = newValue }
     }
+    private let loadAvailableModels: @MainActor () async -> [Model]
     private let modelRegistry: ModelRegistry
     private let onSelectCallback: (Model) -> Void
     private let onCancelCallback: () -> Void
@@ -62,6 +63,7 @@ public final class ModelSelectorComponent: Container, MouseFocusOwner, SystemCur
         defaultModel: ModelSelection? = nil,
         modelRegistry: ModelRegistry,
         scopedModels: [ScopedModel],
+        loadAvailableModels: (@MainActor () async -> [Model])? = nil,
         onSelect: @escaping (Model) -> Void,
         onCancel: @escaping () -> Void,
         initialSearchInput: String? = nil,
@@ -73,6 +75,7 @@ public final class ModelSelectorComponent: Container, MouseFocusOwner, SystemCur
         self.defaultModel = defaultModel
         self.onSelectAsDefaultCallback = onSelectAsDefault
         self.modelRegistry = modelRegistry
+        self.loadAvailableModels = loadAvailableModels ?? { await modelRegistry.getAvailable() }
         self.scopedModels = scopedModels.map { ScopedModelItem(model: $0.model, thinkingLevel: ($0.thinkingLevel ?? .off).rawValue) }
         self.onSelectCallback = onSelect
         self.onCancelCallback = onCancel
@@ -136,7 +139,7 @@ public final class ModelSelectorComponent: Container, MouseFocusOwner, SystemCur
 
     func loadModelsFromSnapshot(adoptRegistryError: Bool = true) async {
         if adoptRegistryError { errorMessage = modelRegistry.getError() }
-        var items = await modelRegistry.getAvailable().map { ModelItem(provider: $0.provider, id: $0.id, model: $0) }
+        var items = await loadAvailableModels().map { ModelItem(provider: $0.provider, id: $0.id, model: $0) }
         let selectedModel = filteredModels[safe: selectedIndex]?.model
         scopedModelItems = scopedModels.map { scoped in
             let model = modelRegistry.find(scoped.model.provider, scoped.model.id) ?? scoped.model
@@ -188,7 +191,13 @@ public final class ModelSelectorComponent: Container, MouseFocusOwner, SystemCur
     }
 
     private func filterModels(_ query: String, preserving selectedModel: Model? = nil) {
-        filteredModels = query.isEmpty ? activeModels : fuzzyFilter(activeModels, query) { "\($0.id) \($0.provider) \($0.model.name)\(isDefaultModel($0.model) ? " default" : "")" }
+        filteredModels = MiniTui.fuzzyFilter(
+            activeModels, query: query,
+            getText: { item in
+                getModelSelectorSearchText(item.model) + (self.isDefaultModel(item.model) ? " default" : "")
+            },
+            getPenalty: { getModelSearchPenalty($0.model) }
+        )
         let normalized = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if !normalized.isEmpty && "default".hasPrefix(normalized) {
             filteredModels = activeModels.filter { isDefaultModel($0.model) } + filteredModels.filter { !isDefaultModel($0.model) }
@@ -221,7 +230,7 @@ public final class ModelSelectorComponent: Container, MouseFocusOwner, SystemCur
             let prefix = isSelected ? theme.fg(.accent, "→ ") : "  "
             let badge = (isVirtualModel(item.model) ? theme.fg(.muted, " · virtual") : "")
                 + (isDefaultModel(item.model) ? theme.fg(.muted, " · default") : "")
-            let line = "\(prefix)\(checkmark)\(isSelected ? theme.fg(.accent, modelText) : modelText)\(nameText) \(providerBadge)\(badge)"
+            let line = "\(prefix)\(checkmark)\(isSelected ? theme.fg(.accent, modelText) : modelText)\(nameText)\(modelLabelText(item.model)) \(providerBadge)\(badge)"
 
             listContainer.addChild(Text(line, paddingX: 0, paddingY: 0))
         }

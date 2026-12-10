@@ -989,6 +989,8 @@ private func modelToDict(_ model: Model) -> [String: Any] {
         "contextWindow": model.contextWindow,
         "maxTokens": model.maxTokens,
     ]
+    dict["rank"] = model.rank
+    dict["label"] = model.label
     if let headers = model.headers {
         dict["headers"] = headers
     }

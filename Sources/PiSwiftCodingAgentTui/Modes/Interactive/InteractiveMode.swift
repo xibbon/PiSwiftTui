@@ -333,6 +333,8 @@ public final class InteractiveMode {
     private var reportedInstallFailures: Set<PackageInstallFailure> = []
     private var reportedModelScopeDiagnostics: Set<String> = []
     private var scopedModels: [ScopedModel] = []
+    private var availableModelsForCompletion: [Model] = []
+    private var availableModelsRevision = 0
     private var fdPath: String?
     private var verboseStartup = false
     private var pendingResourceDisplayOptions: ResourceDisplayOptions?
@@ -610,7 +612,8 @@ public final class InteractiveMode {
             )
             // Failures are intentionally silent here: startup must not nag about a stale catalog.
             // The cached models stay on screen and the next explicit refresh reports errors.
-            guard let self else { return }
+            guard let self, self.session === session else { return }
+            await self.refreshAvailableModels(session)
             self.footer?.invalidate()
             self.ui.requestRender()
         }
@@ -702,7 +705,7 @@ public final class InteractiveMode {
         let slashCommands: [SlashCommand] = [
             SlashCommand(name: "settings", description: "Open settings menu"),
             SlashCommand(name: "config", description: "Configure resources"),
-            SlashCommand(name: "model", description: "Select model"),
+            modelSlashCommand(),
             SlashCommand(name: "thinking", description: "Set thinking level", argumentHint: "<level>", getArgumentCompletions: { [weak self] query in
                 let levels = self?.session?.getAvailableThinkingLevels() ?? []
                 let items = levels.map { AutocompleteItem(value: $0.rawValue, label: $0.rawValue) }
@@ -827,6 +830,7 @@ public final class InteractiveMode {
         configureKeyHandlers()
         await session.startExtensions()
         guard !isShuttingDown else { return }
+        Task { [weak self] in await self?.refreshAvailableModels(session) }
 
         onThemeChange { [weak self] in
             Task { @MainActor in
@@ -1046,6 +1050,37 @@ public final class InteractiveMode {
             guard process.terminationStatus == 0 else { return nil }
             return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch { return nil }
+    }
+
+    /// MiniTui calls the argument completer synchronously on each edit.
+    func modelSlashCommand() -> SlashCommand {
+        SlashCommand(name: "model", description: "Select model (opens selector UI)",
+                     argumentHint: "<provider/model>") { [weak self] query in
+            guard let self, let session else { return nil }
+            let scope = session.scopedModels
+            let models = scope.isEmpty ? availableModelsForCompletion : scope.map(\.model)
+            let matches = MiniTui.fuzzyFilter(models, query: query, getText: getModelSearchText,
+                                              getPenalty: getModelSearchPenalty)
+            guard !matches.isEmpty else { return nil }
+            return matches.map { model in
+                var description = model.provider
+                if let label = model.label, !label.isEmpty { description += " · " + label }
+                return AutocompleteItem(value: "\(model.provider)/\(model.id)", label: model.id, description: description)
+            }
+        }
+    }
+
+    @discardableResult
+    func refreshAvailableModels(_ session: AgentSession) async -> [Model] {
+        guard self.session === session else { return [] }
+        availableModelsRevision += 1
+        let revision = availableModelsRevision
+        let models = await session.modelRegistry.getAvailable()
+        // A previous session or an earlier credential check can finish last.
+        if self.session === session, revision == availableModelsRevision {
+            availableModelsForCompletion = models
+        }
+        return models
     }
 
     @MainActor
@@ -4250,7 +4285,7 @@ public final class InteractiveMode {
             outputPad: settingsManager.getOutputPad(),
             defaultModel: defaultModel,
             currentModel: session.agent.state.model,
-            availableDefaultModels: await session.modelRegistry.getAvailable(),
+            availableDefaultModels: await refreshAvailableModels(session),
             modelThinkingLevels: settingsManager.getAllModelThinkingLevels(),
             fullscreenExitOutput: settingsManager.getFullscreenExitOutput(),
             fullscreenCopyOnSelect: settingsManager.getFullscreenCopyOnSelect(),
@@ -4543,7 +4578,7 @@ public final class InteractiveMode {
             return reference.exactMatch(in: scoped.map { $0.model })
         }
 
-        let cached = await session.modelRegistry.getAvailable()
+        let cached = await refreshAvailableModels(session)
         if let cachedMatch = reference.exactMatch(in: cached) {
             return cachedMatch
         }
@@ -4557,7 +4592,7 @@ public final class InteractiveMode {
             showWarning(warning)
         }
 
-        return reference.exactMatch(in: await session.modelRegistry.getAvailable())
+        return reference.exactMatch(in: await refreshAvailableModels(session))
     }
 
     @MainActor
@@ -4583,6 +4618,7 @@ public final class InteractiveMode {
             let selector = ModelSelectorComponent(
                 tui: tui, currentModel: session.agent.state.model, defaultModel: defaultModel,
                 modelRegistry: session.modelRegistry, scopedModels: session.scopedModels,
+                loadAvailableModels: { [weak self] in await self?.refreshAvailableModels(session) ?? [] },
                 onSelect: { select($0, false) }, onCancel: { done() },
                 initialSearchInput: initialSearchInput, onSelectAsDefault: { select($0, true) }
             )
@@ -4595,7 +4631,7 @@ public final class InteractiveMode {
         guard let session else { return }
         // Render whatever is cached immediately; the catalogs refresh in the background below
         // and the selector is updated in place (#7153).
-        var allModels = await session.modelRegistry.getAvailable()
+        var allModels = await refreshAvailableModels(session)
 
         let sessionScopedModels = session.scopedModels
         let hasSessionScope = !sessionScopedModels.isEmpty
@@ -4693,7 +4729,7 @@ public final class InteractiveMode {
                 )
                 guard !selector.isClosed else { return }
 
-                allModels = await session.modelRegistry.getAvailable()
+                allModels = await refreshAvailableModels(session)
                 if !selectionChanged && !hasSessionScope {
                     currentEnabledIds = await configuredEnabledIds()
                     selector.updateModels(allModels, enabledModelIds: .some(hasFilter ? currentEnabledIds : nil))
@@ -5067,6 +5103,7 @@ public final class InteractiveMode {
         autocompleteProviderWrappers.removeAll()
         hookShortcuts.removeAll()
         session = next
+        availableModelsForCompletion = []
         programResume?.report()
         if let bindings = replacementBindings(next) {
             let tools = bindings.customToolsResult
@@ -5105,6 +5142,7 @@ public final class InteractiveMode {
         rebuildAutocomplete()
         resetSessionTranscript()
         ui.requestRender()
+        await refreshAvailableModels(next)
     }
 
     @MainActor
@@ -5420,10 +5458,12 @@ public final class InteractiveMode {
 
     @MainActor
     private func synchronizeProviderAuthentication(_ providerId: String, operation: CredentialSynchronizationOperation) async throws {
-        guard let registry = session?.modelRegistry else { return }
+        guard let session else { return }
+        let registry = session.modelRegistry
         // Registry login/logout do not return their local refresh result. Read it here
         // so a committed credential can report a provider synchronization failure.
         let result = await registry.refresh(ModelsRefreshOptions(allowNetwork: false))
+        await refreshAvailableModels(session)
         if let cause = result.errors[providerId] {
             throw CredentialSynchronizationError(providerId: providerId, operation: operation,
                 credential: registry.authStorage.get(providerId), cause: cause)
@@ -5540,9 +5580,11 @@ public final class InteractiveMode {
             if let warning = CatalogRefreshStatus.authMessage(outcome, actionLabel: actionLabel) {
                 self.showWarning(warning)
             }
+            let availableModels = await self.refreshAvailableModels(session)
+            guard self.session === session else { return }
             if selectAfterLogin,
                self.canApplyPostLoginSelection(session, previousModel: modelAtStart, revision: selectionRevision) {
-                let available = await session.modelRegistry.getAvailable().filter { $0.provider == providerId }
+                let available = availableModels.filter { $0.provider == providerId }
                 if let model = await selectDefaultModel(available: available, registry: session.modelRegistry) {
                     guard self.canApplyPostLoginSelection(session, previousModel: modelAtStart, revision: selectionRevision) else { return }
                     await self.applyPostLoginDefaultModel(model, session: session, actionLabel: actionLabel)
@@ -6055,6 +6097,7 @@ public final class InteractiveMode {
         showStatus("Reloaded skills, prompts, themes, keybindings\(extSummary)")
         reportInstallFailures(session.resourceLoader.getExtensions().installFailures)
         showRuntimeDiagnostics()
+        await refreshAvailableModels(session)
     }
 
     private func getAppKeyDisplay(_ action: AppAction) -> String {

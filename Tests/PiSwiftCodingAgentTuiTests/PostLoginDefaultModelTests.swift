@@ -37,6 +37,28 @@ import Testing
         toolTestText(mode.chatContainer, width: 400)
     }
 
+    @Test func modelCompletionUpdatesAfterLoginAndLogout() async throws {
+        let id = "ct1-auth-model"
+        let provider = "ct1-auth-provider"
+        let (session, mode, _) = makeMode(provider: provider, ids: [id])
+        defer { session.dispose() }
+        let completion = CombinedAutocompleteProvider(commands: [mode.modelSlashCommand()])
+        let line = "/model " + id
+        func values() -> [String]? {
+            completion.getSuggestions(lines: [line], cursorLine: 0, cursorCol: line.count)?.items.map(\.value)
+        }
+
+        #expect(values() == nil)
+        await login(mode, provider: provider, prompt: "Enter API key")
+        #expect(values() == ["\(provider)/\(id)"])
+
+        await mode.handleEditorSubmit("/logout")
+        let selector = try #require(mode.editorContainer?.children.first as? OAuthSelectorComponent)
+        selector.handleInput("\r")
+        try #require(await waitFor { chat(mode).contains("Removed stored API key for H1 Provider.") })
+        #expect(values() == nil)
+    }
+
     @Test func loginWithoutConfiguredDefaultNamesProviderBeforeCheckingModels() async {
         // Check both catalogs. An empty catalog must still report the missing default first.
         for ids in [[], ["other-model"]] {
