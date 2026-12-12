@@ -160,7 +160,7 @@ private func bindPrintExtensions(_ session: AgentSession, runtime: AgentSessionR
         }
         hookRunner.initialize(
             getModel: { [weak session] in session?.agent.state.model },
-            getSystemPrompt: { [weak session] in session?.agent.state.systemPrompt },
+            getSystemPrompt: { [weak session] in try? session?.systemPrompt },
             getSystemPromptOptions: { [weak session] in
                 session?.getCurrentSystemPromptOptions() ?? BuildSystemPromptOptions()
             },
