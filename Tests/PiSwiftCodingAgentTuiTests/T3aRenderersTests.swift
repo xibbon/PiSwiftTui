@@ -116,6 +116,26 @@ import Testing
         #expect(!partial.contains("out1"))
     }
 
+    // pi-mono v1.10.0 (d3a56cf94): a script's call to a connecting namespace's tool shows a running row
+    // under the name the script wrote; once the tool arrives the same row shows the registered name
+    // (extensions/codemode/execute.ts:567-585, renderer.ts:44-57).
+    @Test func codemodePendingCallRowKeepsItsPlaceThroughRename() throws {
+        let render = try #require(createCodemodeRenderers().renderResult)
+        func result(_ pending: [String: Any]) -> AgentToolResult {
+            AgentToolResult(content: [], details: AnyCodable(["calls": [
+                ["name": "read", "args": "", "status": "ok"], pending, ["name": "write", "args": "", "status": "running"],
+            ]]))
+        }
+        let early = try render(result(["name": "mcp__slow__Search", "args": #"{"q":"a"}"#, "status": "running"]), RenderResultOptions(expanded: false, isPartial: true), theme, ToolRenderContext())
+        #expect(toolTestText(early).trimmingCharacters(in: .newlines) == "✓ read\n… mcp__slow__Search {\"q\":\"a\"}\n… write")
+        let context = ToolRenderContext(lastComponent: early)
+        let final = try render(result(["name": "mcp__slow__search", "args": #"{"q":"a"}"#, "status": "ok", "durationMs": 12]), RenderResultOptions(expanded: false, isPartial: false), theme, context)
+        #expect(final === early)
+        #expect(toolTestText(final).trimmingCharacters(in: .newlines) == "✓ read\n✓ mcp__slow__search {\"q\":\"a\"} 12ms\n… write")
+        let failed = try render(result(["name": "mcp__slow__Search", "args": "", "status": "error", "error": "Tool \"mcp__slow__Search\" is not available: mcp__slow is still connecting after a minute"]), RenderResultOptions(expanded: true, isPartial: false), theme, ToolRenderContext())
+        #expect(toolTestText(failed).contains("✗ mcp__slow__Search\n    Tool \"mcp__slow__Search\" is not available: mcp__slow is still connecting after a minute"))
+    }
+
     @Test func codemodeErrorWithoutHeaderIsVisibleAndSourceIsRequired() throws {
         let renderer = try #require(createCodemodeRenderers().renderResult)
         let value = try renderer(AgentToolResult(content: [.text(TextContent(text: "invalid options"))]), RenderResultOptions(expanded: false, isPartial: false), theme, ToolRenderContext(isError: true))
