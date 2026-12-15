@@ -5310,11 +5310,18 @@ public final class InteractiveMode {
             accountLabel = method.loginLabel ?? "Sign in with an account"
         } else { accountLabel = "Sign in with an account" }
         let apiKeyLabel = "Sign in with an API key"
+        let radiusOption: AuthSelectorProvider? = providerOptions == nil
+            ? session.flatMap { getLoginProviderOptions($0.modelRegistry, authType: .oauth).first { $0.id == RADIUS_PROVIDER_ID } }
+            : nil
+        let radiusText = radiusOption.map { "Sign in with \($0.name)" }
+        let radiusLabel = radiusOption.flatMap { option in
+            radiusText.map { $0 + formatAuthSelectorProviderStatus(option) }
+        }
         let types = providerOptions.map { Set($0.map(\.authType)) } ?? Set([.oauth, .apiKey])
         var labels: [String] = []
         if types.contains(.oauth) { labels.append(accountLabel) }
         if types.contains(.apiKey) { labels.append(apiKeyLabel) }
-        // Radius can add a final option with shimmer and an onBack to this menu.
+        if let radiusLabel { labels.append(radiusLabel) }
         guard !labels.isEmpty else { showStatus("No login methods available."); return }
         if let providerOptions, labels.count == 1, let option = providerOptions.first {
             Task { @MainActor in await self.startProviderLogin(option) }
@@ -5322,16 +5329,32 @@ public final class InteractiveMode {
         }
         let title = providerOptions?.first.map { "Select authentication method for \($0.name):" } ?? "Select authentication method:"
         showLoginSelector { done in
-            let selector = HookSelectorComponent(title: title, options: labels, onSelect: { [weak self] label in
+            let onSelect: (String) -> Void = { [weak self] label in
                 done()
                 guard let self else { return }
+                if let radiusOption, let radiusLabel, label == radiusLabel {
+                    Task { @MainActor in await self.startProviderLogin(radiusOption, onBack: { self.showLoginAuthTypeSelector() }) }
+                    return
+                }
                 let type: AuthType = label == accountLabel ? .oauth : .apiKey
                 if let providerOptions, let option = providerOptions.first(where: { $0.authType == type }) {
                     Task { @MainActor in await self.startProviderLogin(option, onBack: { self.showLoginAuthTypeSelector(providerOptions) }) }
                 } else {
                     self.showLoginProviderSelector(type)
                 }
-            }, onCancel: { done() })
+            }
+            if let radiusLabel, let radiusText, let tui {
+                let selector = RadiusLoginMenuComponent(
+                    tui: tui,
+                    title: title,
+                    options: labels,
+                    radiusOption: RadiusLoginMenuOption(label: radiusLabel, text: radiusText),
+                    onSelect: onSelect,
+                    onCancel: { done() }
+                )
+                return (component: selector, focus: selector)
+            }
+            let selector = HookSelectorComponent(title: title, options: labels, onSelect: onSelect, onCancel: { done() })
             return (component: selector, focus: selector)
         }
     }
@@ -5364,7 +5387,7 @@ public final class InteractiveMode {
     func startProviderLogin(_ option: AuthSelectorProvider, onBack: (() -> Void)? = nil) async {
         guard let session else { return }
         if case .oauth(let method) = option.method {
-            await handleOAuthLogin(method, providerName: option.name, authStorage: session.modelRegistry.authStorage, onBack: onBack)
+            await handleOAuthLogin(providerId: option.id, method: method, providerName: option.name, authStorage: session.modelRegistry.authStorage, onBack: onBack)
         } else if case .apiKey(let method) = option.method, method.login != nil {
             await showApiKeyLoginDialog(option, onBack: onBack)
         } else {
@@ -5406,9 +5429,8 @@ public final class InteractiveMode {
     }
 
     @MainActor
-    func showAuthSelect(dialog: LoginDialogComponent, prompt: OAuthSelectPrompt) async throws -> String {
+    func showAuthSelect(dialog: LoginDialogComponent, prompt: OAuthSelectPrompt, description: String? = nil) async throws -> String {
         guard !dialog.signal.isCancelled, let editorContainer, let tui else { throw LoginDialogError.cancelled }
-        // Radius can supply its intro text as this selector's description.
         @MainActor final class SelectionState {
             var continuation: CheckedContinuation<String, Error>?
             var removeCancellation: (@Sendable () -> Void)?
@@ -5427,7 +5449,7 @@ public final class InteractiveMode {
                 tui.requestRender()
                 continuation.resume(with: result)
             }
-            let selector = HookSelectorComponent(title: prompt.message, options: prompt.options.map(\.label), onSelect: { label in
+            let selector = HookSelectorComponent(title: prompt.message, options: prompt.options.map(\.label), description: description, onSelect: { label in
                 if dialog.signal.isCancelled { finish(.failure(LoginDialogError.cancelled)); return }
                 if let id = prompt.options.first(where: { $0.label == label })?.id { finish(.success(id)) }
                 else { finish(.failure(LoginDialogError.cancelled)) }
@@ -5533,20 +5555,21 @@ public final class InteractiveMode {
         refreshProviderCatalogInBackground(providerId: providerId, actionLabel: actionLabel, selectAfterLogin: waitForDefault || selectAfterKeySave)
     }
 
-    var loginAccount: @MainActor (AuthStorage, OAuthProvider, OAuthLoginCallbacks) async throws -> Void = {
-        try await $0.login($1, callbacks: $2)
-    }
+    var loginAccount: (@MainActor (AuthStorage, OAuthProvider, OAuthLoginCallbacks) async throws -> Void)? = nil
+    var radiusMcpAgentDirProvider: @Sendable () -> URL = { URL(fileURLWithPath: getAgentDir()) }
 
     var refreshAuthCatalog: @MainActor (ModelRegistry, String) async throws -> BoundedCatalogRefreshOutcome = {
         await runBoundedCatalogRefresh(registry: $0, providers: [$1], signal: CancellationToken())
     }
 
+    private static let radiusLoginIntro = "Radius is a service crafted for Pi by the builders of Pi, Earendil Works"
+
     @MainActor
-    private func handleOAuthLogin(_ method: OAuthProviderInfo, providerName: String, authStorage: AuthStorage, onBack: (() -> Void)?) async {
+    private func handleOAuthLogin(providerId: String, method: OAuthProviderInfo, providerName: String, authStorage: AuthStorage, onBack: (() -> Void)?) async {
         guard let session, let tui else { return }
         let needsDefaultSelection = !session.modelRegistry.hasConfiguredAuth(session.agent.state.model)
         let provider = method.id
-        let dialog = LoginDialogComponent(tui: tui, providerId: provider.rawValue, providerName: providerName, title: method.loginLabel) { _, _ in }
+        let dialog = LoginDialogComponent(tui: tui, providerId: providerId, providerName: providerName, title: method.loginLabel) { _, _ in }
         guard let restoreEditor = mountLoginDialog(dialog) else { return }
         final class ManualInputState {
             var task: Task<String, Error>?
@@ -5600,7 +5623,8 @@ public final class InteractiveMode {
             getDeviceId: interactiveOAuthDeviceIdProvider(session.settingsManager),
             onSelect: { [weak self] prompt in
                 guard let self else { throw LoginDialogError.cancelled }
-                return try await self.showAuthSelect(dialog: dialog, prompt: prompt)
+                let description = providerId == RADIUS_PROVIDER_ID ? Self.radiusLoginIntro : nil
+                return try await self.showAuthSelect(dialog: dialog, prompt: prompt, description: description)
             },
             onInfo: { message, links in
                 guard !dialog.signal.isCancelled else { return }
@@ -5612,16 +5636,22 @@ public final class InteractiveMode {
             programStatus.setBlocked(source: "login", status: BlockedStatus(kind: .auth, message: "Log in to \(providerName)"))
             do {
                 defer { programStatus.setBlocked(source: "login", status: nil) }
-                try await loginAccount(authStorage, provider, callbacks)
+                if let loginAccount {
+                    try await loginAccount(authStorage, provider, callbacks)
+                } else {
+                    try await session.modelRegistry.loginOAuth(providerId, callbacks: callbacks)
+                }
             }
             // Local credential consistency first — this must be synchronous so the session picks
             // up the new credential immediately.
-            try await synchronizeProviderAuthentication(provider.rawValue, operation: .login)
+            try await synchronizeProviderAuthentication(providerId, operation: .login)
             await session.refreshActiveModel()
             restoreEditor()
             manualInputState.task?.cancel()
-            await completeProviderAuthentication(providerId: provider.rawValue, authType: .oauth, actionLabel: method.signedInLabel ?? "Logged in to \(providerName)", selectDefaultAfterLogin: needsDefaultSelection)
-            // Radius can offer its MCP server after OAuth success.
+            await completeProviderAuthentication(providerId: providerId, authType: .oauth, actionLabel: method.signedInLabel ?? "Logged in to \(providerName)", selectDefaultAfterLogin: needsDefaultSelection)
+            if providerId == RADIUS_PROVIDER_ID {
+                offerRadiusMcpServer(providerId: providerId, providerName: providerName)
+            }
         } catch {
             manualInputState.task?.cancel()
             restoreEditor()
@@ -5630,6 +5660,38 @@ public final class InteractiveMode {
                 showError("Logged in to \(providerName), but local model state could not be synchronized: \(message)")
             } else if message == "Login cancelled" { onBack?() }
             else { showError("Failed to login to \(providerName): \(message)") }
+        }
+    }
+
+    @MainActor
+    func offerRadiusMcpServer(providerId: String, providerName: String) {
+        guard let session else { return }
+        let agentDir = radiusMcpAgentDirProvider()
+        let cwd = URL(fileURLWithPath: session.sessionManager.getCwd())
+        guard let plan = planRadiusMcpServer(providerId: providerId, agentDir: agentDir, cwd: cwd) else { return }
+        showLoginSelector { done in
+            let selector = HookSelectorComponent(
+                title: "Configure \(providerName) MCP in \(plan.mcpPath.path)?",
+                options: ["Yes", "No"],
+                onSelect: { [weak self] option in
+                    done()
+                    guard let self, option == "Yes" else { return }
+                    do {
+                        _ = try addMcpServerConfig(path: plan.mcpPath, name: plan.name, config: plan.config)
+                    } catch {
+                        self.showError("Could not update \(plan.mcpPath.path): \(error.localizedDescription)")
+                        return
+                    }
+                    Task { @MainActor in
+                        await self.handleReloadCommand()
+                    }
+                },
+                onCancel: { [weak self] in
+                    done()
+                    self?.ui.requestRender()
+                }
+            )
+            return (component: selector, focus: selector)
         }
     }
 
@@ -5675,11 +5737,14 @@ public final class InteractiveMode {
     private func selectPostLoginModel(providerId: String, models: [Model], session: AgentSession, actionLabel: String) async {
         let detail: String
         if let id = defaultModelId(forProvider: providerId) {
-            if let model = models.first(where: { $0.id == id }) {
+            if let model = models.first(where: { $0.id == id }) ?? (providerId == RADIUS_PROVIDER_ID ? models.first : nil) {
                 await applyPostLoginDefaultModel(model, session: session, actionLabel: actionLabel)
                 return
             }
             detail = models.isEmpty ? "no models are available for that provider" : "its default model \"\(id)\" is not available"
+        } else if providerId == RADIUS_PROVIDER_ID, let fallback = models.first {
+            await applyPostLoginDefaultModel(fallback, session: session, actionLabel: actionLabel)
+            return
         } else {
             detail = "no default model is configured for provider \"\(providerId)\""
         }

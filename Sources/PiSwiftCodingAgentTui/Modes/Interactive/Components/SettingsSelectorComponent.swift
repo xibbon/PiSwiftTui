@@ -300,9 +300,9 @@ public final class SettingsSelectorComponent: Container, MouseFocusOwner, System
             SettingItem(
                 id: "share-destination",
                 label: "Session share destination",
-                description: "Upload sessions with /share to GitHub Gist",
+                description: "Where to upload sessions with /share (auto prefers Radius when authenticated, otherwise GitHub Gist)",
                 currentValue: config.sessionShareDestination.rawValue,
-                values: ["auto", "gist"]
+                values: ["auto", "gist", "radius"]
             ),
             SettingItem(
                 id: "cache-warming-mode",

@@ -207,7 +207,8 @@ public final class OAuthSelectorComponent: Container, Focusable, SystemCursorAwa
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(50))
                 guard let self, !self.closed else { return }
-                if self.filteredProviders.indices.contains(self.selectedIndex), self.filteredProviders[self.selectedIndex].id == "openrouter" {
+                if self.filteredProviders.indices.contains(self.selectedIndex),
+                   providerBrandStyle(for: self.filteredProviders[self.selectedIndex].id) != nil {
                     self.updateList()
                     self.requestRender()
                 }
@@ -242,11 +243,11 @@ public final class OAuthSelectorComponent: Container, Focusable, SystemCursorAwa
             let typeLabel = showAuthTypeLabels
                 ? theme.fg(.muted, " [\(formatAuthSelectorProviderType(provider.authType, subscription: provider.subscription))]") : ""
             let prefix = selected ? theme.fg(.accent, "→ ") : "  "
-            let partner = provider.id == "openrouter"
-            let label = provider.name + (partner ? " ✦" : "")
-            let name = selected && partner
-                ? openRouterProviderBrand(label, elapsedMilliseconds: Date().timeIntervalSince(animationStart) * 1000)
-                : theme.fg(selected ? .accent : .text, label)
+            let brand = providerBrandStyle(for: provider.id)
+            let label = provider.name + (brand != nil ? " ✦" : "")
+            let name = selected
+                ? (brand?(label, Date().timeIntervalSince(animationStart) * 1000) ?? theme.fg(.accent, label))
+                : theme.fg(.text, label)
             listContainer.addChild(TruncatedText(prefix + name + typeLabel + formatAuthSelectorProviderStatus(provider), paddingX: 1, paddingY: 0))
         }
         if start > 0 || end < filteredProviders.count {
@@ -296,7 +297,9 @@ public final class OAuthSelectorComponent: Container, Focusable, SystemCursorAwa
 }
 
 func preferredAuthProviderOrder(_ lhs: AuthSelectorProvider, _ rhs: AuthSelectorProvider) -> Bool {
-    if (lhs.id == "openrouter") != (rhs.id == "openrouter") { return lhs.id == "openrouter" }
+    let lhsRank = PREFERRED_PROVIDER_IDS.firstIndex(of: lhs.id) ?? Int.max
+    let rhsRank = PREFERRED_PROVIDER_IDS.firstIndex(of: rhs.id) ?? Int.max
+    if lhsRank != rhsRank { return lhsRank < rhsRank }
     return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
 }
 

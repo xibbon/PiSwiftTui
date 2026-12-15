@@ -14,6 +14,28 @@ enum BugReportFlowError: Error, LocalizedError {
     }
 }
 
+struct BugReportDependencies: Sendable {
+    var resolveRadiusToken: @MainActor @Sendable (AgentSession) async -> String?
+    var upload: @Sendable (BugReportBundle, String?, CancellationToken) async throws -> String
+    var isOffline: @Sendable () -> Bool
+
+    init(
+        resolveRadiusToken: @escaping @MainActor @Sendable (AgentSession) async -> String? = { session in
+            await session.modelRegistry.getApiKeyForProvider(RADIUS_PROVIDER_ID, minimumOAuthValidityMs: 5 * 60_000)
+        },
+        upload: @escaping @Sendable (BugReportBundle, String?, CancellationToken) async throws -> String = { bundle, token, signal in
+            try await uploadBugReport(bundle, token: token, signal: signal)
+        },
+        isOffline: @escaping @Sendable () -> Bool = {
+            ProcessInfo.processInfo.environment["PI_OFFLINE"] != nil
+        }
+    ) {
+        self.resolveRadiusToken = resolveRadiusToken
+        self.upload = upload
+        self.isOffline = isOffline
+    }
+}
+
 @MainActor
 struct BugReportUI {
     let session: AgentSession
@@ -24,6 +46,7 @@ struct BugReportUI {
     let showError: (String) -> Void
     var exportDirectory: String = FileManager.default.currentDirectoryPath
     var crashLog: CrashLog = CrashLog()
+    var dependencies: BugReportDependencies = BugReportDependencies()
 
     func run(initialHint: String?) async {
         guard let description = await askDescription(initialHint: initialHint) else { return cancel() }
@@ -37,8 +60,15 @@ struct BugReportUI {
             includeSummary = summaryChoice != "No"
         }
         let hint = description.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detail = "Description: \(hint.isEmpty ? "none" : hint)\nTranscript: \(includeSession ? "included" : "not included")\nSummary: \(includeSummary ? "written by \(session.agent.state.model.name)" : "none")\n\nExport writes a ZIP archive to the current directory."
-        guard await choose("Bug report", ["Export as Zip", "Cancel"], description: detail) == "Export as Zip" else { return cancel() }
+        let host = URL(string: getRadiusGatewayUrl())?.host ?? "radius.pi.dev"
+        let detail = "Description: \(hint.isEmpty ? "none" : hint)\nTranscript: \(includeSession ? "included" : "not included")\nSummary: \(includeSummary ? "written by \(session.agent.state.model.name)" : "none")\n\nUpload sends the report to \(host). Export writes a zip archive to the current directory instead."
+        guard let delivery = await choose("Bug report", ["Upload Report", "Export as Zip", "Cancel"], description: detail),
+              delivery != "Cancel" else { return cancel() }
+        let shouldUpload = delivery == "Upload Report"
+        if shouldUpload && dependencies.isOffline() {
+            showError("Uploading bug reports requires online mode. Use Export as Zip instead.")
+            return
+        }
 
         var summary: String?
         if includeSummary {
@@ -53,27 +83,93 @@ struct BugReportUI {
 
         let crashes = crashLog.read()
         let metadata = bugReportMetadata(session: session, hint: hint.isEmpty ? nil : hint, includeSession: includeSession, includeSummary: summary != nil)
+        let bundle: BugReportBundle
+        let id: String
         do {
-            let bundle = try makeBugReportBundle(
+            bundle = try makeBugReportBundle(
                 metadata: metadata, session: session.sessionManager, crashes: crashes,
                 includeSession: includeSession, summary: summary,
                 createTrailingEntries: { parentId, timestamp in
                     createShareTrailingEntries(session: session, parentId: parentId, timestamp: timestamp)
                 }
             )
-            guard let id = metadata["id"]?.value as? String else {
+            guard let reportId = metadata["id"]?.value as? String else {
                 showError("Failed to build bug report: missing report ID")
                 return
             }
+            id = reportId
+        } catch {
+            showError("Failed to build bug report: \(error.localizedDescription)")
+            return
+        }
+
+        if shouldUpload {
+            let outcome = await uploadBundle(bundle, id: id, hint: hint.isEmpty ? nil : hint,
+                                             includeSession: includeSession, includeSummary: summary != nil,
+                                             crashes: crashes)
+            switch outcome {
+            case .uploaded, .cancelled:
+                return
+            case .failed(let message):
+                let fallback = await choose("Upload failed", ["Export as Zip", "Cancel"],
+                                            description: "\(message)\n\nExport the report as a zip archive instead?")
+                guard fallback == "Export as Zip" else { return cancel() }
+            }
+        }
+
+        do {
             let path = URL(fileURLWithPath: exportDirectory)
                 .appendingPathComponent(bugReportArchiveFileName(id: id)).path
             try writeBugReportArchive(bundle, to: path)
             appendBugReportSessionEntry(session.sessionManager, id: id, hint: hint.isEmpty ? nil : hint,
-                                        includeSession: includeSession, includeSummary: summary != nil, path: path)
+                                        includeSession: includeSession, includeSummary: summary != nil,
+                                        delivery: "zip", path: path)
             if !crashes.isEmpty { crashLog.clear() }
             showStatus("Bug report exported to: \(path)\nReport ID: \(id)")
         } catch {
             showError("Failed to write bug report: \(error.localizedDescription)")
+        }
+    }
+
+    private enum UploadOutcome {
+        case uploaded
+        case cancelled
+        case failed(String)
+    }
+
+    private func uploadBundle(
+        _ bundle: BugReportBundle,
+        id: String,
+        hint: String?,
+        includeSession: Bool,
+        includeSummary: Bool,
+        crashes: [CrashRecord]
+    ) async -> UploadOutcome {
+        let token = CancellationToken()
+        let loader = BorderedLoader(tui: tui, theme: theme, message: "Uploading bug report...")
+        loader.signal.onCancel { token.cancel() }
+        loader.onAbort = { token.cancel() }
+        show(loader)
+        defer { loader.dispose(); restoreEditor() }
+        do {
+            let radiusToken = await dependencies.resolveRadiusToken(session)
+            let uploadedId = try await dependencies.upload(bundle, radiusToken, token)
+            if loader.signal.isCancelled || token.isCancelled {
+                showStatus("Bug report cancelled")
+                return .cancelled
+            }
+            appendBugReportSessionEntry(session.sessionManager, id: id, hint: hint,
+                                        includeSession: includeSession, includeSummary: includeSummary,
+                                        delivery: "upload", path: nil)
+            if !crashes.isEmpty { crashLog.clear() }
+            showStatus("Bug report uploaded. Report ID: \(uploadedId)")
+            return .uploaded
+        } catch {
+            if loader.signal.isCancelled || token.isCancelled {
+                showStatus("Bug report cancelled")
+                return .cancelled
+            }
+            return .failed(error.localizedDescription)
         }
     }
 

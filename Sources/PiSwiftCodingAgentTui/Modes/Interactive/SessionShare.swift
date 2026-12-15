@@ -6,6 +6,8 @@ import PiSwiftCodingAgent
 struct SessionShareDependencies: Sendable {
     var runGH: @Sendable ([String], CancellationToken) async throws -> ExecResult
     var exportHTML: @MainActor @Sendable (AgentSession, String, String) async throws -> Void
+    var resolveRadiusToken: @MainActor @Sendable (AgentSession) async -> String?
+    var uploadRadius: @Sendable (Data, String, CancellationToken) async throws -> String
 
     init(
         runGH: @escaping @Sendable ([String], CancellationToken) async throws -> ExecResult = { arguments, token in
@@ -13,10 +15,18 @@ struct SessionShareDependencies: Sendable {
         },
         exportHTML: @escaping @MainActor @Sendable (AgentSession, String, String) async throws -> Void = { session, path, themeName in
             _ = try await session.exportToHtml(path, themeName: themeName)
+        },
+        resolveRadiusToken: @escaping @MainActor @Sendable (AgentSession) async -> String? = { session in
+            await session.modelRegistry.getApiKeyForProvider(RADIUS_PROVIDER_ID, minimumOAuthValidityMs: 5 * 60_000)
+        },
+        uploadRadius: @escaping @Sendable (Data, String, CancellationToken) async throws -> String = { jsonlData, token, signal in
+            try await uploadRadiusSessionArtifact(jsonlData: jsonlData, token: token, signal: signal)
         }
     ) {
         self.runGH = runGH
         self.exportHTML = exportHTML
+        self.resolveRadiusToken = resolveRadiusToken
+        self.uploadRadius = uploadRadius
     }
 }
 
@@ -46,14 +56,98 @@ func shareSession(
     showError: @escaping (String) -> Void,
     dependencies: SessionShareDependencies = SessionShareDependencies()
 ) async {
+    let jsonlData: Data
     do {
-        try await PiSwiftCodingAgent.shareSession(settingsManager: session.settingsManager) {
-            await shareSessionAsGist(session: session, tui: tui, editorContainer: editorContainer,
-                                     editor: editor, showStatus: showStatus, showError: showError,
-                                     dependencies: dependencies)
+        let jsonl = try serializeSessionBranch(session.sessionManager) { parentId, timestamp in
+            createShareTrailingEntries(session: session, parentId: parentId, timestamp: timestamp)
         }
+        jsonlData = Data(jsonl.utf8)
+    } catch {
+        showError("Failed to export session: \(error.localizedDescription)")
+        return
+    }
+
+    do {
+        try await PiSwiftCodingAgent.shareSession(
+            settingsManager: session.settingsManager,
+            resolveRadiusToken: { await dependencies.resolveRadiusToken(session) },
+            uploadRadius: { token in
+                await shareSessionViaRadius(
+                    jsonlData: jsonlData,
+                    token: token,
+                    tui: tui,
+                    editorContainer: editorContainer,
+                    editor: editor,
+                    showStatus: showStatus,
+                    showError: showError,
+                    dependencies: dependencies
+                )
+            },
+            uploadGist: {
+                await shareSessionAsGist(
+                    session: session,
+                    tui: tui,
+                    editorContainer: editorContainer,
+                    editor: editor,
+                    showStatus: showStatus,
+                    showError: showError,
+                    dependencies: dependencies
+                )
+            }
+        )
     } catch {
         showError(error.localizedDescription)
+    }
+}
+
+@MainActor
+private func shareSessionViaRadius(
+    jsonlData: Data,
+    token: String,
+    tui: TUI,
+    editorContainer: Container,
+    editor: EditorComponentView,
+    showStatus: @escaping (String) -> Void,
+    showError: @escaping (String) -> Void,
+    dependencies: SessionShareDependencies
+) async {
+    let loader = BorderedLoader(tui: tui, theme: theme, message: "Uploading to Radius...")
+    editorContainer.clear()
+    editorContainer.addChild(loader)
+    tui.setFocus(loader)
+    tui.requestRender()
+    var restored = false
+    let restoreEditor = {
+        guard !restored else { return }
+        restored = true
+        loader.dispose()
+        editorContainer.clear()
+        editorContainer.addChild(editor)
+        tui.setFocus(editor)
+        tui.requestRender()
+    }
+    let cancelToken = CancellationToken()
+    loader.signal.onCancel { cancelToken.cancel() }
+    loader.onAbort = {
+        restoreEditor()
+        showStatus("Share cancelled")
+    }
+    defer { restoreEditor() }
+
+    do {
+        let shareURL = try await dependencies.uploadRadius(jsonlData, token, cancelToken)
+        guard !loader.signal.isCancelled else { return }
+        restoreEditor()
+        showStatus("Share URL: \(hyperlink(shareURL, url: shareURL))")
+    } catch {
+        if !loader.signal.isCancelled {
+            restoreEditor()
+            if let shareError = error as? SessionShareError {
+                showError(shareError.localizedDescription)
+            } else {
+                showError("Failed to upload Radius artifact: \(error.localizedDescription)")
+            }
+        }
     }
 }
 

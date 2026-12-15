@@ -114,6 +114,8 @@ private func waitForBugComponent<T: Component>(_ type: T.Type, in container: Con
         #expect(consent.render(width: 100).joined(separator: "\n").contains("The transcript contains"))
         consent.handleInput("\r")
         let delivery = try await waitForBugComponent(HookSelectorComponent.self, in: container)
+        // First item is "Upload Report"; arrow down selects "Export as Zip".
+        delivery.handleInput("\u{001B}[B")
         delivery.handleInput("\r")
         await task.value
         #expect(errors.isEmpty)
@@ -155,5 +157,106 @@ private func waitForBugComponent<T: Component>(_ type: T.Type, in container: Con
         let count = mode.chatContainer.children.count
         mode.announceSavedCrashIfNeeded()
         #expect(mode.chatContainer.children.count == count)
+    }
+
+    @Test func uploadBugReportSendsToRadiusAndRecordsUploadDelivery() async throws {
+        initTheme("dark")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-bug-upload-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = SessionManager.inMemory(directory.path)
+        _ = manager.appendMessage(.user(UserMessage(content: .text("Need help"))))
+        let settings = SettingsManager.inMemory()
+        let model = getModel(provider: .openai, modelId: "gpt-4o-mini")
+        let session = AgentSession(config: AgentSessionConfig(
+            agent: Agent(AgentOptions(initialState: AgentState(systemPrompt: "Test", model: model, tools: []))),
+            sessionManager: manager, settingsManager: settings,
+            resourceLoader: DefaultResourceLoader(DefaultResourceLoaderOptions(cwd: directory.path, settingsManager: settings)),
+            modelRegistry: ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
+        ))
+        defer { session.dispose() }
+        let tui = TUI(terminal: BugFlowTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let container = Container()
+        container.addChild(editor)
+        var statuses: [String] = []
+        var errors: [String] = []
+        let capturedToken = LockedState<String?>(nil)
+        let flow = BugReportUI(
+            session: session, tui: tui, editorContainer: container, editor: editor,
+            showStatus: { statuses.append($0) }, showError: { errors.append($0) },
+            exportDirectory: directory.path,
+            crashLog: CrashLog(path: directory.appendingPathComponent("crashes.json").path),
+            dependencies: BugReportDependencies(
+                resolveRadiusToken: { _ in "rad-bug-token" },
+                upload: { _, token, _ in
+                    capturedToken.withLock { $0 = token }
+                    return "br_uploaded_99"
+                },
+                isOffline: { false }
+            )
+        )
+        let task = Task { await flow.run(initialHint: "Crash on submit") }
+        let description = try await waitForBugComponent(HookEditorComponent.self, in: container)
+        description.handleInput("\u{001B}[13;5u")
+        let consent = try await waitForBugComponent(HookSelectorComponent.self, in: container)
+        consent.handleInput("\r")
+        let delivery = try await waitForBugComponent(HookSelectorComponent.self, in: container)
+        // First item is "Upload Report".
+        delivery.handleInput("\r")
+        await task.value
+        #expect(errors.isEmpty)
+        #expect(capturedToken.withLock { $0 } == "rad-bug-token")
+        #expect(statuses.last == "Bug report uploaded. Report ID: br_uploaded_99")
+        let recorded = manager.getEntries().compactMap { entry -> [String: Any]? in
+            guard case .custom(let custom) = entry, custom.customType == BUG_REPORT_CUSTOM_ENTRY_TYPE else { return nil }
+            return custom.data?.value as? [String: Any]
+        }.last
+        #expect(recorded?["delivery"] as? String == "upload")
+    }
+
+    @Test func uploadFailureOffersFallbackToZipExport() async throws {
+        initTheme("dark")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pi-bug-fallback-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let manager = SessionManager.inMemory(directory.path)
+        let settings = SettingsManager.inMemory()
+        let model = getModel(provider: .openai, modelId: "gpt-4o-mini")
+        let session = AgentSession(config: AgentSessionConfig(
+            agent: Agent(AgentOptions(initialState: AgentState(systemPrompt: "Test", model: model, tools: []))),
+            sessionManager: manager, settingsManager: settings,
+            resourceLoader: DefaultResourceLoader(DefaultResourceLoaderOptions(cwd: directory.path, settingsManager: settings)),
+            modelRegistry: ModelRegistry(AuthStorage.inMemory(), nil, modelsStore: InMemoryModelsStore(), networkEnabled: false)
+        ))
+        defer { session.dispose() }
+        let tui = TUI(terminal: BugFlowTerminal())
+        let editor = CustomEditor(ui: tui, theme: getEditorTheme(), keybindings: .inMemory())
+        let container = Container()
+        container.addChild(editor)
+        var statuses: [String] = []
+        let flow = BugReportUI(
+            session: session, tui: tui, editorContainer: container, editor: editor,
+            showStatus: { statuses.append($0) }, showError: { _ in },
+            exportDirectory: directory.path,
+            crashLog: CrashLog(path: directory.appendingPathComponent("crashes.json").path),
+            dependencies: BugReportDependencies(
+                resolveRadiusToken: { _ in nil },
+                upload: { _, _, _ in throw BugReportUploadError.failed("503 unavailable") },
+                isOffline: { false }
+            )
+        )
+        let task = Task { await flow.run(initialHint: "Failed upload") }
+        let description = try await waitForBugComponent(HookEditorComponent.self, in: container)
+        description.handleInput("\u{001B}[13;5u")
+        let consent = try await waitForBugComponent(HookSelectorComponent.self, in: container)
+        consent.handleInput("\r")
+        let delivery = try await waitForBugComponent(HookSelectorComponent.self, in: container)
+        delivery.handleInput("\r") // Upload Report
+        let fallback = try await waitForBugComponent(HookSelectorComponent.self, in: container)
+        #expect(fallback.render(width: 100).joined(separator: "\n").contains("Upload failed"))
+        fallback.handleInput("\r") // Export as Zip
+        await task.value
+        #expect(statuses.last?.contains("Bug report exported to:") == true)
     }
 }

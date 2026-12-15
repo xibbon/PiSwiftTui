@@ -45,12 +45,12 @@ func runAuthLogout(
         return 1
     }
     let stored = storage.listCredentials()
-    let provider = matchingLoginProvider(providerRef, in: registry.getLoginProviders().filter { $0.id != "radius" })
+    let provider = matchingLoginProvider(providerRef, in: registry.getLoginProviders())
     let resolvedId = provider?.id ?? providerRef
-    let credential = stored.first { $0.providerId == resolvedId && $0.providerId != "radius" }
+    let credential = stored.first { $0.providerId == resolvedId }
     guard provider != nil || credential != nil else {
         output.error("Unknown provider \"\(authSafeText(providerRef))\".")
-        let ids = stored.filter { $0.providerId != "radius" }.map(\.providerId).sorted()
+        let ids = stored.map(\.providerId).sorted()
         output.error("Stored credentials: \(ids.isEmpty ? "none" : ids.joined(separator: ", "))")
         return 1
     }

@@ -85,7 +85,7 @@ private final class PT5FailingAuthBackend: AuthStorageBackend {
                                registry: registry, storage: storage, terminal: terminal) == 1)
     #expect(terminal.errors.first == "Unknown provider \"nope\".")
     #expect(terminal.errors.last?.contains("openai") == true)
-    #expect(terminal.errors.last?.contains("radius") == false)
+    #expect(terminal.errors.last?.contains("radius") == true)
 }
 
 @Test func pt5AuthLoginParserRejectsUnknownOption() throws {
@@ -566,4 +566,172 @@ private final class PT5FailingAuthBackend: AuthStorageBackend {
     } catch is LoginPromptError {
         #expect(!token.isCancelled)
     }
+}
+
+private final class CLIMockHTTPClient: ProviderHTTPClient, Sendable {
+    let handler: @Sendable (URLRequest) async throws -> ProviderHTTPResponse
+
+    init(handler: @escaping @Sendable (URLRequest) async throws -> ProviderHTTPResponse) {
+        self.handler = handler
+    }
+
+    func send(_ request: URLRequest) async throws -> ProviderHTTPResponse {
+        try await handler(request)
+    }
+}
+
+@Test @MainActor func cliRadiusLoginConfiguresMcpAndLogoutRemovesCredential() async throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("pt5-radius-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let storage = AuthStorage.inMemory()
+    let registry = testAuthRegistry(storage)
+    let terminal = ScriptedLoginTerminal()
+    let status = await runAuthLogin(
+        providerRef: "radius",
+        apiKey: false,
+        noBrowser: true,
+        registry: registry,
+        storage: storage,
+        terminal: terminal,
+        authPath: dir.appendingPathComponent("auth.json").path,
+        agentDir: dir.path,
+        cwd: dir.path,
+        catalogRefresh: { _ in ModelsRefreshResult(aborted: false) },
+        accountLogin: { store, id, _ in
+            #expect(id == .radius)
+            store.set(RADIUS_PROVIDER_ID, credential: .oauth(OAuthCredential(access: "rad-tok", refresh: "rad-rt", expires: 9e15)))
+        }
+    )
+    #expect(status == 0)
+    #expect(storage.has(RADIUS_PROVIDER_ID))
+    #expect(terminal.lines.contains { $0.contains("Added MCP server \"radius\"") })
+
+    // Re-running when mcp.json already points to radius is a no-op (no duplicate message).
+    let terminal2 = ScriptedLoginTerminal()
+    let status2 = await runAuthLogin(
+        providerRef: "radius",
+        apiKey: false,
+        noBrowser: true,
+        registry: registry,
+        storage: storage,
+        terminal: terminal2,
+        authPath: dir.appendingPathComponent("auth.json").path,
+        agentDir: dir.path,
+        cwd: dir.path,
+        catalogRefresh: { _ in ModelsRefreshResult(aborted: false) },
+        accountLogin: { store, _, _ in
+            store.set(RADIUS_PROVIDER_ID, credential: .oauth(OAuthCredential(access: "rad-tok-2", refresh: "rad-rt-2", expires: 9e15)))
+        }
+    )
+    #expect(status2 == 0)
+    #expect(!terminal2.lines.contains { $0.contains("MCP server") })
+
+    // Pre-existing MCP server with different auth provider gets updated with "Updated" message.
+    let mcpPath = dir.appendingPathComponent("mcp.json")
+    try addMcpServerConfig(
+        path: mcpPath,
+        name: "radius",
+        config: McpServerConfig(url: RADIUS_MCP_URL, auth: McpServerAuthConfig(provider: "other-provider"))
+    )
+    let terminal3 = ScriptedLoginTerminal()
+    let status3 = await runAuthLogin(
+        providerRef: "radius",
+        apiKey: false,
+        noBrowser: true,
+        registry: registry,
+        storage: storage,
+        terminal: terminal3,
+        authPath: dir.appendingPathComponent("auth.json").path,
+        agentDir: dir.path,
+        cwd: dir.path,
+        catalogRefresh: { _ in ModelsRefreshResult(aborted: false) },
+        accountLogin: { store, _, _ in
+            store.set(RADIUS_PROVIDER_ID, credential: .oauth(OAuthCredential(access: "rad-tok-3", refresh: "rad-rt-3", expires: 9e15)))
+        }
+    )
+    #expect(status3 == 0)
+    #expect(terminal3.lines.contains { $0.contains("Updated MCP server \"radius\"") })
+
+    // Logout removes stored radius credential cleanly.
+    let logoutOutput = ScriptedLoginTerminal()
+    let logoutStatus = await runAuthLogout(providerRef: "radius", registry: registry, storage: storage, output: logoutOutput)
+    #expect(logoutStatus == 0)
+    #expect(!storage.has(RADIUS_PROVIDER_ID))
+    #expect(logoutOutput.lines == ["Logged out of Radius."])
+}
+
+@Test @MainActor func cliCustomRadiusGatewayLoginWritesCustomProviderIdNotBuiltInRadius() async throws {
+    let dir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("pt5-custom-radius-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let modelsJson = """
+    {
+      "providers": {
+        "acme-radius": {
+          "name": "Acme Radius",
+          "baseUrl": "https://gw.acme.test",
+          "oauth": "radius"
+        }
+      }
+    }
+    """
+    try Data(modelsJson.utf8).write(to: dir.appendingPathComponent("models.json"))
+
+    let http = CLIMockHTTPClient { request in
+        let url = try #require(request.url)
+        switch url.path {
+        case "/v1/oauth/device":
+            let data = try JSONSerialization.data(withJSONObject: [
+                "device_code": "dc-1",
+                "user_code": "ACME-99",
+                "verification_uri": "https://gw.acme.test/activate",
+                "interval": 1,
+                "expires_in": 60,
+            ])
+            return ProviderHTTPResponse(statusCode: 200, headers: ["content-type": "application/json"], body: data)
+        case "/v1/oauth/token":
+            let data = try JSONSerialization.data(withJSONObject: [
+                "access_token": "acme-cli-access",
+                "refresh_token": "acme-cli-refresh",
+                "expires_in": 3600,
+            ])
+            return ProviderHTTPResponse(statusCode: 200, headers: ["content-type": "application/json"], body: data)
+        default:
+            return ProviderHTTPResponse(statusCode: 404, headers: [:], body: Data())
+        }
+    }
+
+    let authPath = dir.appendingPathComponent("auth.json").path
+    let storage = AuthStorage(authPath)
+    let registry = ModelRegistry(
+        storage,
+        dir.path,
+        modelsStore: InMemoryCodingAgentModelsStore(),
+        remoteHTTPClient: http,
+        networkEnabled: false
+    )
+    let terminal = ScriptedLoginTerminal()
+    // Note: accountLogin is nil (production path -> registry.loginOAuth(provider.id, callbacks:)).
+    let status = await runAuthLogin(
+        providerRef: "acme-radius",
+        apiKey: false,
+        noBrowser: true,
+        registry: registry,
+        storage: storage,
+        terminal: terminal,
+        authPath: authPath,
+        agentDir: dir.path,
+        cwd: dir.path,
+        catalogRefresh: { _ in ModelsRefreshResult(aborted: false) }
+    )
+    #expect(status == 0)
+    #expect(storage.has("acme-radius"))
+    #expect(!storage.has(RADIUS_PROVIDER_ID))
+    // Custom gateway login does NOT modify built-in Radius MCP config.
+    #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("mcp.json").path))
 }

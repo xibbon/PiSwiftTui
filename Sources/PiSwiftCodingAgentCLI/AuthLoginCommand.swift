@@ -33,6 +33,8 @@ struct AuthLoginSubcommand: AsyncParsableCommand {
         let result = await runAuthLogin(
             providerRef: provider, apiKey: apiKey, noBrowser: noBrowser,
             registry: registry, storage: storage, terminal: ProcessLoginTerminal(),
+            agentDir: agentDir,
+            cwd: FileManager.default.currentDirectoryPath,
             getDeviceId: { settings.getOrCreateDeviceId() }
         )
         if result != 0 { Darwin.exit(result) }
@@ -45,14 +47,14 @@ func runAuthLogin(
     registry: ModelRegistry, storage: AuthStorage, terminal: any LoginTerminal,
     signal: CancellationToken = CancellationToken(),
     authPath: String = getAuthPath(),
+    agentDir: String = getAgentDir(),
+    cwd: String = FileManager.default.currentDirectoryPath,
     getDeviceId: (@Sendable () -> String)? = nil,
     localRefresh: (@Sendable () async -> ModelsRefreshResult)? = nil,
     catalogRefresh: (@Sendable (ModelsRefreshOptions) async -> ModelsRefreshResult)? = nil,
     apiKeyLogin: (@MainActor @Sendable (String, ProviderAuthInteraction) async throws -> Void)? = nil,
     loginProviders: [LoginProviderInfo]? = nil,
-    accountLogin: @MainActor (AuthStorage, OAuthProvider, OAuthLoginCallbacks) async throws -> Void = {
-        try await $0.login($1, callbacks: $2)
-    }
+    accountLogin: (@MainActor (AuthStorage, OAuthProvider, OAuthLoginCallbacks) async throws -> Void)? = nil
 ) async -> Int32 {
     let usage = "pi auth login <provider> [--api-key] [--no-browser]"
     guard let providerRef, !providerRef.isEmpty else {
@@ -63,7 +65,7 @@ func runAuthLogin(
         terminal.error("--no-browser only applies to account sign-in; omit it with --api-key.")
         return 1
     }
-    let providers = (loginProviders ?? registry.getLoginProviders()).filter { $0.id != "radius" }
+    let providers = loginProviders ?? registry.getLoginProviders()
     guard let provider = matchingLoginProvider(providerRef, in: providers) else {
         terminal.error("Unknown provider \"\(authSafeText(providerRef))\".")
         let loginIds = providers.filter { $0.oauth != nil || $0.apiKey?.login != nil }.map(\.id).sorted()
@@ -95,7 +97,11 @@ func runAuthLogin(
                 provider: provider, browser: !noBrowser, terminal: terminal, signal: signal,
                 getDeviceId: getDeviceId
             )
-            try await accountLogin(storage, oauth, callbacks)
+            if let accountLogin {
+                try await accountLogin(storage, oauth, callbacks)
+            } else {
+                try await registry.loginOAuth(provider.id, callbacks: callbacks)
+            }
         } else {
             let interaction = ProviderAuthInteraction(
                 prompt: { prompt in
@@ -174,7 +180,31 @@ func runAuthLogin(
     } else if !result.errors.isEmpty {
         terminal.write("The \(provider.name) model catalog could not be refreshed; pi retries on next start.")
     }
+    if provider.id == RADIUS_PROVIDER_ID {
+        configureRadiusMcpServer(
+            provider: provider,
+            agentDir: URL(fileURLWithPath: agentDir),
+            cwd: URL(fileURLWithPath: cwd),
+            terminal: terminal
+        )
+    }
     return 0
+}
+
+@MainActor
+private func configureRadiusMcpServer(
+    provider: LoginProviderInfo,
+    agentDir: URL,
+    cwd: URL,
+    terminal: any LoginTerminal
+) {
+    guard let plan = planRadiusMcpServer(providerId: provider.id, agentDir: agentDir, cwd: cwd) else { return }
+    do {
+        let replaced = try addMcpServerConfig(path: plan.mcpPath, name: plan.name, config: plan.config)
+        terminal.write("\(replaced ? "Updated" : "Added") MCP server \"\(plan.name)\" in \(plan.mcpPath.path) to use the \(provider.name) login.")
+    } catch {
+        terminal.error("Could not update \(plan.mcpPath.path): \(error.localizedDescription)")
+    }
 }
 
 @MainActor
