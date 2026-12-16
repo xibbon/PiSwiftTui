@@ -233,7 +233,7 @@ func runMcpCommand(_ args: [String], options: McpCommandOptions) async -> Int32 
         guard let parsed = parseMcpOptions(rest, known: ["json": .flag], error: options.error) else { return 1 }
         guard parsed.positional.isEmpty else { options.error("Usage: \(APP_NAME) mcp list [--json]\n\(mcpHelpHint)"); return 1 }
         let report = await inspectMcpServers(loaded, cwd: options.cwd, credentials: credentials, note: note,
-            log: McpServerLog(path: options.agentDir.appendingPathComponent("mcp.log")),
+            log: McpServerLog.configured(agentDir: options.agentDir),
             clientMetadataDocumentURL: piSwiftClientMetadataDocumentURL, createTransport: options.createTransport)
         return printMcpList(report, json: parsed.flags.contains("json"), options: options)
     case "login", "logout":
@@ -252,7 +252,7 @@ func runMcpCommand(_ args: [String], options: McpCommandOptions) async -> Int32 
             return 1
         }
         let connection = McpServerConnection(entry: entry, cwd: options.cwd, createTransport: options.createTransport,
-            credentials: credentials, log: McpServerLog(path: options.agentDir.appendingPathComponent("mcp.log")),
+            credentials: credentials, log: McpServerLog.configured(agentDir: options.agentDir),
             clientMetadataDocumentURL: piSwiftClientMetadataDocumentURL)
         guard let url = await connection.oauthURL else {
             options.error("MCP server \"\(name)\" does not use OAuth. Only HTTP servers without an Authorization header do.")

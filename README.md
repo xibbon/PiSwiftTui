@@ -21,6 +21,26 @@ make build
 make install
 ```
 
+## Diagnostic files
+
+These files are off by default. To enable a file, set its environment
+variable before you start the CLI. To stop recording, unset the variable
+and restart the CLI. This does not delete existing files.
+
+| Environment variable | File | Contents |
+| --- | --- | --- |
+| `PI_TUI_CRASH_LOG=1` | `pi-tui-crash.log` | The rendered screen when a line exceeds the terminal width |
+| `PI_TUI_DEBUG_REDRAW=1` | `pi-tui-debug.log` | Reasons for full screen redraws |
+| `PI_TUI_WRITE_LOG=<path>` | The specified file or a new file in the specified directory | Terminal output |
+| `PI_MCP_LOG=1` | `mcp.log` | MCP server messages |
+
+The CLI uses the agent directory (default `~/.pi/agent`) unless you supply
+a path. These files can contain private data.
+
+The CLI also keeps up to five records in `crashes.json` for recovery notices
+and bug reports. The settings above do not affect these records or
+[temporary command output](../PiSwift/README.md#temporary-command-output).
+
 ## Google AI Ultra
 
 To enable the plan in this sample, supply your application's approved Google OAuth
